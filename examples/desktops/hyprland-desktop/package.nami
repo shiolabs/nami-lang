@@ -6,7 +6,7 @@ package hyprland-desktop {
 	packages {
 		hyprland
 		hyprlock
-		desktop
+		graphical-base
 		gnome-keyring
 	}
 }

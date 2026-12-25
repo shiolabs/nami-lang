@@ -614,9 +614,11 @@ pub fn one_list(package: &mut Mapping) {
 fn bring(body: &mut Mapping, imports: &[Import]) -> Result<(), Mistake> {
     let mut used = std::collections::HashSet::new();
     let mut is = |name: &str| imports.iter().find(|i| i.here == name).map(|i| (used.insert(i.here.clone()), i.address.clone()).1);
-    if let Some(Value::String(d)) = body.get_mut("desktop") {
-        if let Some(a) = is(d) {
-            *d = a;
+    for part in ["desktop", "login-screen", "kernel"] {
+        if let Some(Value::String(d)) = body.get_mut(part) {
+            if let Some(a) = is(d) {
+                *d = a;
+            }
         }
     }
     for list in ["packages", "without", "deps", "desktop"] {
