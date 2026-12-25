@@ -7,7 +7,7 @@
 //! An import becomes the address nami reads that package by today.
 
 mod edit;
-pub use edit::put;
+pub use edit::{bare, name, places, put};
 
 use serde_yaml::value::{Tag, TaggedValue};
 use serde_yaml::{Mapping, Value};
@@ -590,7 +590,7 @@ pub fn one_list(package: &mut Mapping) {
     let runs = package.get("deps").and_then(Value::as_sequence).filter(|all| all.iter().any(|d| d == READY)).map(|all| all.iter().filter(|d| *d != READY).cloned().collect::<Vec<Value>>());
     match runs {
         Some(runs) => package.insert("runtime-deps".into(), runs.into()),
-        None => package.remove("runtime-deps"),
+        None => package.shift_remove("runtime-deps"),
     };
 }
 

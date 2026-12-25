@@ -44,6 +44,57 @@ pub fn put(text: &str, want: &Value) -> Result<String, Mistake> {
     Ok(e.written())
 }
 
+/// Where each thing in the file is: its path (a set's names as `- name`, all in nami's keys), and
+/// the lines it's on.
+pub fn places(text: &str) -> Result<Vec<(Vec<String>, usize, usize)>, Mistake> {
+    fn rows(kind: &str, path: &[&str], at: &[String], of: &[Row], file: &File, out: &mut Vec<(Vec<String>, usize, usize)>) {
+        for r in of {
+            let k = super::text(&r.name).unwrap_or_default();
+            let mut at = at.to_vec();
+            at.push(if path.is_empty() && !kind.is_empty() { yaml_key(k).to_string() } else { k.to_string() });
+            out.push((at.clone(), r.line, r.end));
+            let inner: Vec<&str> = path.iter().copied().chain([k]).collect();
+            match r.values.first() {
+                Some(Node::Rows(of)) if is_set(path, k) => {
+                    for m in of {
+                        let n = super::text(&m.name).unwrap_or_default();
+                        let mut at = at.clone();
+                        at.push(format!("- {}", file.imports.iter().find(|i| i.here == n).map_or(n, |i| &i.address)));
+                        out.push((at.clone(), m.line, m.end));
+                        if let Some(Node::Rows(of)) = m.values.first() {
+                            rows("", &["-"], &at, of, file, out);
+                        }
+                    }
+                }
+                Some(Node::Rows(of)) => rows(kind, &inner, &at, of, file, out),
+                Some(Node::List(items)) => {
+                    for (i, x) in items.iter().enumerate() {
+                        let mut at = at.clone();
+                        at.push(format!("- {i}"));
+                        out.push((at.clone(), x.line, x.end));
+                        if let Node::Rows(of) = &x.node {
+                            rows("", &["-"], &at, of, file, out);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let f = file(text)?;
+    let mut out = Vec::new();
+    for s in &f.sections {
+        let at = if s.kind == "test" { vec![s.title.clone()] } else { Vec::new() };
+        if s.kind == "test" {
+            out.push((at.clone(), s.line, s.end));
+        }
+        if let Node::Rows(of) = &s.body {
+            rows(if s.kind == "test" { "" } else { &s.kind }, &[], &at, of, &f, &mut out);
+        }
+    }
+    Ok(out)
+}
+
 impl Editor<'_> {
     fn indent(&self, line: usize) -> String {
         let l = self.lines[line - 1];
@@ -70,12 +121,12 @@ impl Editor<'_> {
         let Node::Rows(rows) = &s.body else { return Ok(()) };
         let mut want = want.clone();
         // (Worked out from what it requires, never written.)
-        want.remove("runtime-deps");
+        want.shift_remove("runtime-deps");
         let key = titled(&s.kind, |k| want.contains_key(yaml_key(k)));
         if key.is_some_and(|k| !want.contains_key(k)) {
             return Err(hinted(s.line, format!("a {} always has a name", s.kind), "Give it another instead."));
         }
-        if let Some(Value::String(title)) = key.and_then(|k| want.remove(k)).filter(|t| *t != s.title) {
+        if let Some(Value::String(title)) = key.and_then(|k| want.shift_remove(k)).filter(|t| *t != s.title) {
             let l = self.lines[s.line - 1];
             let l = format!("{}{}{}", &l[..s.title_at.0], name(&title), &l[s.title_at.1..]);
             if s.line == s.end {
@@ -338,6 +389,14 @@ impl Editor<'_> {
             }
             // nami's own words take plain ones: `timezone Europe/Copenhagen`.
             Value::String(s) if path.is_empty() && !kind.is_empty() && bare(s) && (k == "version" || plain(s).is_string()) => vec![s.clone()],
+            Value::Mapping(m) if !m.is_empty() => {
+                let inner: Vec<&str> = match path {
+                    [] if !kind.is_empty() => vec![k],
+                    ["files"] => vec!["files", k],
+                    _ => vec!["-"],
+                };
+                self.block(m, &inner, pad)?
+            }
             v => self.value(v, pad)?,
         };
         let mut lines = lines;
@@ -363,6 +422,18 @@ impl Editor<'_> {
         Ok(lines)
     }
 
+    /// A block of settings, at `path` in its section.
+    fn block(&self, m: &Mapping, path: &[&str], pad: &str) -> Result<Vec<String>, Mistake> {
+        let inner = format!("{pad}{}", self.step);
+        let mut out = vec!["{".to_string()];
+        for (k, v) in m {
+            let k = scalar_text(k).ok_or_else(|| mistake(1, "a setting's name is text"))?;
+            out.extend(self.setting("", path, &k, v, &inner, None)?);
+        }
+        out.push(format!("{pad}}}"));
+        Ok(out)
+    }
+
     /// A value in another program's settings: its lines, the first without its indentation.
     fn value(&self, v: &Value, pad: &str) -> Result<Vec<String>, Mistake> {
         let inner = format!("{pad}{}", self.step);
@@ -386,15 +457,7 @@ impl Editor<'_> {
                 _ => return Err(mistake(1, "a secret is text")),
             },
             Value::Mapping(m) if m.is_empty() => vec!["{ }".into()],
-            Value::Mapping(m) => {
-                let mut out = vec!["{".to_string()];
-                for (k, v) in m {
-                    let k = scalar_text(k).ok_or_else(|| mistake(1, "a setting's name is text"))?;
-                    out.extend(self.setting("", &["-"], &k, v, &inner, None)?);
-                }
-                out.push(format!("{pad}}}"));
-                out
-            }
+            Value::Mapping(m) => self.block(m, &["-"], pad)?,
             Value::Sequence(l) => {
                 let items: Vec<Vec<String>> = l.iter().map(|v| self.value(v, &inner)).collect::<Result<_, _>>()?;
                 let short = format!("[{}]", items.iter().map(|i| i[0].as_str()).collect::<Vec<_>>().join(" "));
@@ -445,16 +508,16 @@ fn matched<'a>(had: &[Value], want: &'a [Value]) -> (Vec<Option<&'a Value>>, Vec
 }
 
 /// Whether `s` can be written without quotes.
-fn bare(s: &str) -> bool {
+pub fn bare(s: &str) -> bool {
     s.chars().next().is_some_and(|c| c.is_alphanumeric() || "_~./@+".contains(c)) && !s.starts_with("//") && !s.contains(|c: char| c.is_whitespace() || c.is_control() || "{}[]\"`".contains(c)) && !["true", "false", "none", "secret", "gvariant"].contains(&s)
 }
 
-fn name(s: &str) -> String {
+pub fn name(s: &str) -> String {
     if bare(s) { s.to_string() } else { quote(s) }
 }
 
 /// Text on one line: `"..."`, or in backticks when that spares it escapes.
-fn quote(s: &str) -> String {
+pub fn quote(s: &str) -> String {
     if s.contains(['"', '\\']) && !s.contains('`') && !s.contains(char::is_control) {
         return format!("`{s}`");
     }
