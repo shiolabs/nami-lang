@@ -49,7 +49,10 @@ A file holds one `system`, `user` or `package`, or any number of `test`s.
 | `environment` | Environment variables. |
 | `authentication` | The rules for checking who someone is (PAM). |
 
-`` test `command` "expected" `` is a command and what it has to say, a regular expression.
+`` test `command` "expected" `` is a command and what it has to say, a regular expression. In a package it's run on what was
+built, and one that doesn't pass isn't kept; in a file of tests, on the computer. By a name: `test "it runs" { command ... expect ... }`.
+
+Under a person in `users`: `admin`, `name`, `groups`, and `ssh-key`, the line of their .pub file.
 
 ## In a program
 
@@ -58,4 +61,4 @@ value instead: only the lines that differ change, and comments, order and layout
 
 ## Not yet
 
-A `test` inside a package. A formatter. Editor support. The words can still change.
+A formatter. Editor support. The words can still change.

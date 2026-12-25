@@ -45,6 +45,8 @@ const KINDS: [&str; 4] = ["system", "user", "package", "test"];
 /// Words whose block is a set of names. ([`FILE_SETS`] are too, under a file.)
 const SETS: [&str; 9] = ["packages", "exclude", "services", "requires", "setuid", "patches", "cargo-flags", "cmake-flags", "go-flags"];
 const FILE_SETS: [&str; 2] = ["tools", "packages"];
+/// And under a person: the groups they're in, and what a child goes without. (`ssh-key` too, when it's several.)
+const USER_SETS: [&str; 2] = ["groups", "without"];
 /// Words with another name in YAML.
 const YAML: [(&str, &str); 5] = [("exclude", "without"), ("environment", "env"), ("requires", "deps"), ("authentication", "login"), ("build-environment", "build-env")];
 /// YAML's names, for whoever writes one here.
@@ -438,7 +440,7 @@ fn word(kind: &str, name: &str, n: &Node, line: usize) -> Result<Value, Mistake>
             let key = if s.starts_with("./") || s.starts_with("../") { "path" } else { "url" };
             Ok(Value::Mapping([(key.into(), Value::from(s.as_str()))].into_iter().collect()))
         }
-        ("environment" | "aliases" | "files", Node::Rows(rows)) => settings(rows, &|k, n, l| under(&[name], k, n, l)),
+        ("environment" | "aliases" | "files" | "users", Node::Rows(rows)) => settings(rows, &|k, n, l| under(&[name], k, n, l)),
         _ => data(n),
     }
 }
@@ -451,6 +453,9 @@ fn under(path: &[&str], k: &str, n: &Node, line: usize) -> Result<Value, Mistake
         (["environment" | "aliases"], _) => Err(hinted(line, format!("{k} needs text"), format!("Put it in quotes: {k} \"{}\"", text(n).unwrap_or("...")))),
         (["files"], Node::Rows(rows)) => settings(rows, &|o, n, l| under(&["files", k], o, n, l)),
         (["files", _], _) if FILE_SETS.contains(&k) => set(k, n, line),
+        (["users"], Node::Rows(rows)) => settings(rows, &|o, n, l| under(&["users", k], o, n, l)),
+        (["users", _], _) if USER_SETS.contains(&k) => set(k, n, line),
+        (["users", _], Node::Rows(_)) if k == "ssh-key" => set(k, n, line),
         // (An octal number, never the number 755.)
         (["files", _], Node::Word(m)) if k == "mode" => Ok(m.as_str().into()),
         _ => data(n),
@@ -546,19 +551,24 @@ pub fn from_str(src: &str) -> Result<Value, Mistake> {
     let mut out = Mapping::new();
     for s in &f.sections {
         if s.kind == "test" {
-            out.insert(s.title.as_str().into(), a_test(s)?);
+            out.insert(s.title.as_str().into(), a_test(&s.title, &s.body, s.line)?);
             continue;
         }
         let Node::Rows(rows) = &s.body else { continue };
-        if let Some(row) = rows.iter().find(|r| text(&r.name) == Some("test") && r.values.len() == 2) {
-            return Err(hinted(row.line, format!("nami doesn't read test in a {} yet", s.kind), "Tests go in a checks.nami next to it."));
+        let (tests, rows) = split_tests(rows)?;
+        if let Some((_, row)) = tests.first().filter(|_| s.kind != "package") {
+            return Err(hinted(row.line, format!("a {} has no tests of its own", s.kind), "What to check on a computer goes in a checks.nami, next to a package."));
         }
-        let Value::Mapping(body) = settings(rows, &|name, n, line| word(&s.kind, name, n, line))? else { continue };
+        let Value::Mapping(body) = settings(&rows, &|name, n, line| word(&s.kind, name, n, line))? else { continue };
         if let Some(key) = titled(&s.kind, |k| body.contains_key(k)) {
             out.insert(key.into(), s.title.as_str().into());
         }
         for (k, v) in body {
             out.insert(yaml_key(k.as_str().unwrap_or_default()).into(), v);
+        }
+        if !tests.is_empty() {
+            let tests = tests.iter().map(|(title, r)| Ok((title.as_str().into(), a_test(title, &r.values[1], r.line)?))).collect::<Result<Mapping, Mistake>>()?;
+            out.insert("test".into(), tests.into());
         }
         one_list(&mut out);
     }
@@ -580,15 +590,45 @@ fn yaml_key(word: &str) -> &str {
     YAML.iter().find(|(here, _)| *here == word).map_or(word, |(_, y)| y)
 }
 
-fn a_test(s: &Section) -> Result<Value, Mistake> {
-    Ok(match &s.body {
-        Node::Text(expect) => Value::Mapping([("run".into(), Value::from(s.title.as_str())), ("expect".into(), expect.as_str().into())].into_iter().collect()),
-        Node::Rows(rows) => match settings(rows, &|_, n, _| data(n))? {
-            Value::Mapping(m) => m.into_iter().map(|(k, v)| (if k == "command" { "run".into() } else { k }, v)).collect::<Mapping>().into(),
-            v => v,
-        },
-        _ => return Err(mistake(s.line, "a test is a command and the text it has to say")),
+/// `test `command` "what it says"`, or by a name: `test "it runs" { command ... expect ... }`.
+fn a_test(title: &str, body: &Node, line: usize) -> Result<Value, Mistake> {
+    Ok(match body {
+        Node::Text(expect) => Value::Mapping([("run".into(), Value::from(title)), ("expect".into(), expect.as_str().into())].into_iter().collect()),
+        Node::Rows(rows) => {
+            let Value::Mapping(m) = settings(rows, &|k, n, l| match (k, n) {
+                ("command" | "expect", Node::Text(_)) => data(n),
+                ("command" | "expect", _) => Err(hinted(l, format!("{k} needs text"), format!("Put it in quotes: {k} \"{}\"", text(n).unwrap_or("...")))),
+                _ => Err(hinted(l, format!("a test has no {k}"), "It has command, and expect: what it has to say.")),
+            })?
+            else {
+                return Err(mistake(line, "a test is a command and the text it has to say"));
+            };
+            if let Some(k) = ["command", "expect"].iter().find(|k| !m.contains_key(**k)) {
+                return Err(mistake(line, format!("the test {title:?} has no {k}")));
+            }
+            m.into_iter().map(|(k, v)| (if k == "command" { "run".into() } else { k }, v)).collect::<Mapping>().into()
+        }
+        _ => return Err(mistake(line, "a test is a command and the text it has to say")),
     })
+}
+
+/// A package's own tests among its lines, by their titles, and the rest.
+fn split_tests(rows: &[Row]) -> Result<(Vec<(String, &Row)>, Vec<Row>), Mistake> {
+    let (mut tests, mut rest): (Vec<(String, &Row)>, Vec<Row>) = (Vec::new(), Vec::new());
+    for r in rows {
+        if text(&r.name) != Some("test") {
+            rest.push(r.clone());
+            continue;
+        }
+        let [Node::Word(title) | Node::Text(title), _] = r.values.as_slice() else {
+            return Err(hinted(r.line, "a test is a command and the text it has to say", "test `hello` \"Hello\", or test \"says hello\" { command ... expect ... }"));
+        };
+        if tests.iter().any(|(t, _)| t == title) {
+            return Err(mistake(r.line, format!("there's a test {title:?} already")));
+        }
+        tests.push((title.clone(), r));
+    }
+    Ok((tests, rest))
 }
 
 /// A nami file's text, in either language, as what's wanted of it.
@@ -745,6 +785,44 @@ system laptop {
     fn checks_are_tests() {
         let t = from_str("test `rg --version` \"ripgrep\"\ntest \"it runs\" {\n\tcommand `systemctl is-active x`\n\texpect  \"^active\"\n}\n").unwrap();
         assert_eq!(t, yaml("rg --version:\n  run: rg --version\n  expect: ripgrep\nit runs:\n  run: systemctl is-active x\n  expect: ^active\n"));
+    }
+
+    #[test]
+    fn a_package_says_what_it_has_to_do() {
+        let text = "package hello {\n\tversion 2.12.1\n\tsource  https://example.org/hello.tar.gz\n\n\t// It greets.\n\ttest `hello` \"^Hello\"\n\ttest \"in Danish\" {\n\t\tcommand `LANG=da_DK hello`\n\t\texpect  \"Hej\"  // or so\n\t}\n}\n";
+        let v = from_str(text).unwrap();
+        assert_eq!(v["test"], yaml("hello:\n  run: hello\n  expect: ^Hello\nin Danish:\n  run: LANG=da_DK hello\n  expect: Hej\n"));
+        assert_eq!(put(text, &v).unwrap(), text);
+        assert_eq!(from_str(&put("package hello {\n}\n", &v).unwrap()).unwrap(), v);
+        // One changed, one gone, one new: the rest stays.
+        let mut w = v.clone();
+        w["test"]["hello"]["expect"] = "^Hi".into();
+        w["test"].as_mapping_mut().unwrap().shift_remove("in Danish");
+        w["test"]["its version"] = yaml("run: hello --version\nexpect: \"2.12\"\n");
+        let t = put(text, &w).unwrap();
+        assert_eq!(from_str(&t).unwrap(), w, "{t}");
+        assert!(t.contains("\t// It greets.\n\ttest \"hello\" {\n\t\tcommand \"hello\"\n\t\texpect \"^Hi\"\n\t}\n\ttest \"its version\" {\n") && !t.contains("Danish"), "{t}");
+        assert_eq!(wrong("package a {\n\ttest \"x\" {\n\t\tcommand \"y\"\n\t}\n}\n"), (2, "the test \"x\" has no expect".into()));
+        assert_eq!(wrong("package a {\n\ttest \"x\" {\n\t\trun \"y\"\n\t}\n}\n"), (3, "a test has no run".into()));
+        assert_eq!(wrong("package a {\n\ttest \"x\"\n}\n"), (2, "a test is a command and the text it has to say".into()));
+        assert_eq!(wrong("system a {\n\ttest \"x\" \"y\"\n}\n"), (2, "a system has no tests of its own".into()));
+    }
+
+    #[test]
+    fn a_person_has_groups_and_keys() {
+        let text = "system web {\n\tusers {\n\t\tada {\n\t\t\tadmin   true\n\t\t\tgroups  docker\n\t\t\tssh-key \"ssh-ed25519 AAAA ada\"\n\t\t}\n\t\tsam {\n\t\t\tssh-key {\n\t\t\t\t\"ssh-ed25519 AAAA one\"\n\t\t\t\t\"ssh-ed25519 AAAA two\"\n\t\t\t}\n\t\t}\n\t}\n}\n";
+        let v = from_str(text).unwrap();
+        assert_eq!(v, yaml("hostname: web\nusers:\n  ada:\n    admin: true\n    groups:\n      - docker\n    ssh-key: ssh-ed25519 AAAA ada\n  sam:\n    ssh-key:\n      - ssh-ed25519 AAAA one\n      - ssh-ed25519 AAAA two\n"));
+        assert_eq!(put(text, &v).unwrap(), text);
+        assert_eq!(from_str(&put("system web {\n}\n", &v).unwrap()).unwrap(), v);
+        // Down to one, it's still a list.
+        let mut w = v.clone();
+        w["users"]["sam"]["ssh-key"] = Value::Sequence(vec!["ssh-ed25519 AAAA two".into()]);
+        w["users"]["ada"]["groups"] = Value::Sequence(vec!["docker".into(), "kvm".into()]);
+        let t = put(text, &w).unwrap();
+        assert!(t.contains("\t\t\tgroups  {\n\t\t\t\tdocker\n\t\t\t\tkvm\n\t\t\t}\n") || t.contains("\t\t\tgroups {\n\t\t\t\tdocker\n\t\t\t\tkvm\n\t\t\t}\n"), "{t}");
+        assert_eq!(from_str(&t).unwrap(), w);
+        assert_eq!(from_str(&put("system web {\n}\n", &w).unwrap()).unwrap(), w);
     }
 
     #[test]

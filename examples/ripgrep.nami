@@ -9,4 +9,9 @@ package ripgrep {
 		"--features"
 		"pcre2"
 	}
+
+	test "looks behind, which only PCRE2 does" {
+		command `echo 'hello nami' | rg --pcre2 -o '(?<=hello )nami'`
+		expect  `^nami$`
+	}
 }

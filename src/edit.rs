@@ -92,6 +92,18 @@ pub fn places(text: &str) -> Result<Vec<(Vec<String>, usize, usize)>, Mistake> {
             out.push((at.clone(), s.line, s.end));
         }
         if let Node::Rows(of) = &s.body {
+            let (tests, of) = split_tests(of)?;
+            for (title, r) in tests {
+                let at = vec!["test".to_string(), title];
+                out.push((at.clone(), r.line, r.end));
+                if let Some(Node::Rows(inner)) = r.values.get(1) {
+                    for l in inner {
+                        let k = super::text(&l.name).unwrap_or_default();
+                        out.push((at.iter().cloned().chain([if k == "command" { "run" } else { k }.to_string()]).collect(), l.line, l.end));
+                    }
+                }
+            }
+            let of = &of;
             rows(if s.kind == "test" { "" } else { &s.kind }, &[], &at, of, &f, &mut out);
         }
     }
@@ -123,6 +135,10 @@ impl Editor<'_> {
     fn section(&mut self, s: &Section, want: &Mapping) -> Result<(), Mistake> {
         let Node::Rows(rows) = &s.body else { return Ok(()) };
         let mut want = want.clone();
+        let (tests, rows) = split_tests(rows)?;
+        let rows = &rows;
+        let want_tests = if s.kind == "package" { want.shift_remove("test") } else { None };
+        let want_tests = want_tests.and_then(|t| t.as_mapping().cloned()).unwrap_or_default();
         // (Worked out from what it requires, never written.)
         want.shift_remove("runtime-deps");
         let key = titled(&s.kind, |k| want.contains_key(yaml_key(k)));
@@ -143,7 +159,25 @@ impl Editor<'_> {
             let l = self.lines[s.line - 1].to_string();
             return self.one_line(s, rows, &want, &l);
         }
-        self.rows(&s.kind, &[], rows, &want, s.line, s.end)
+        self.rows(&s.kind, &[], rows, &want, s.line, s.end)?;
+        for (title, r) in &tests {
+            match want_tests.get(title.as_str()) {
+                None => self.change(r.line, r.end, Vec::new()),
+                Some(v) if *v == super::a_test(title, &r.values[1], r.line)? => {}
+                Some(v) => {
+                    let with = self.a_test(title, v, &self.indent(r.line))?;
+                    self.change(r.line, r.end, with);
+                }
+            }
+        }
+        let mut with = Vec::new();
+        for (k, v) in want_tests.iter().filter(|(k, _)| !tests.iter().any(|(t, _)| *k == &Value::from(t.as_str()))) {
+            with.extend(self.a_test(k.as_str().unwrap_or_default(), v, &self.step.clone())?);
+        }
+        if !with.is_empty() {
+            self.changes.push(Change { from: s.end - 1, to: s.end - 1, with });
+        }
+        Ok(())
     }
 
     /// `user ada { }`: written out when it gets something.
@@ -293,9 +327,9 @@ impl Editor<'_> {
         for s in sections {
             match want.get(s.title.as_str()) {
                 None => self.change(s.line, s.end, Vec::new()),
-                Some(v) if *v == a_test(s)? => {}
+                Some(v) if *v == super::a_test(&s.title, &s.body, s.line)? => {}
                 Some(v) => {
-                    let with = self.a_test(&s.title, v)?;
+                    let with = self.a_test(&s.title, v, "")?;
                     self.change(s.line, s.end, with);
                 }
             }
@@ -304,7 +338,7 @@ impl Editor<'_> {
         let mut with = Vec::new();
         for (k, v) in want.iter().filter(|(k, _)| !sections.iter().any(|s| *k == &Value::from(s.title.as_str()))) {
             with.push(String::new());
-            with.extend(self.a_test(k.as_str().unwrap_or_default(), v)?);
+            with.extend(self.a_test(k.as_str().unwrap_or_default(), v, "")?);
         }
         if !with.is_empty() {
             self.changes.push(Change { from: end, to: end, with });
@@ -312,14 +346,14 @@ impl Editor<'_> {
         Ok(())
     }
 
-    fn a_test(&self, title: &str, v: &Value) -> Result<Vec<String>, Mistake> {
+    fn a_test(&self, title: &str, v: &Value, pad: &str) -> Result<Vec<String>, Mistake> {
         let m = v.as_mapping().ok_or_else(|| mistake(1, format!("{title}: a test is a command and what it has to say")))?;
-        let mut out = vec![format!("test {} {{", quote(title))];
+        let mut out = vec![format!("{pad}test {} {{", quote(title))];
         for (k, v) in m {
             let k = if k == "run" { "command" } else { k.as_str().unwrap_or_default() };
-            out.extend(self.setting("", &["-"], k, v, &self.step.clone(), None)?);
+            out.extend(self.setting("", &["-"], k, v, &format!("{pad}{}", self.step), None)?);
         }
-        out.push("}".into());
+        out.push(format!("{pad}}}"));
         Ok(out)
     }
 
@@ -379,7 +413,7 @@ impl Editor<'_> {
         }
         let lines = match v {
             Value::Sequence(l) if is_set(path, k) || path.is_empty() && !kind.is_empty() && k == "desktop" => match l.as_slice() {
-                [Value::String(x)] if was.is_none_or(|r| !matches!(r.values.first(), Some(Node::Rows(_)))) => vec![name(&self.here(x))],
+                [Value::String(x)] if k != "ssh-key" && was.is_none_or(|r| !matches!(r.values.first(), Some(Node::Rows(_)))) => vec![name(&self.here(x))],
                 l => {
                     let inner = format!("{pad}{}", self.step);
                     let mut out = vec!["{".to_string()];
@@ -404,6 +438,7 @@ impl Editor<'_> {
                 let inner: Vec<&str> = match path {
                     [] if !kind.is_empty() => vec![k],
                     ["files"] => vec!["files", k],
+                    ["users"] => vec!["users", k],
                     _ => vec!["-"],
                 };
                 self.block(m, &inner, pad)?
@@ -489,7 +524,7 @@ impl Editor<'_> {
 }
 
 fn is_set(path: &[&str], k: &str) -> bool {
-    path.is_empty() && SETS.contains(&k) || matches!(path, ["files", _]) && FILE_SETS.contains(&k)
+    path.is_empty() && SETS.contains(&k) || matches!(path, ["files", _]) && FILE_SETS.contains(&k) || matches!(path, ["users", _]) && (USER_SETS.contains(&k) || k == "ssh-key")
 }
 
 /// `name: value`, a map with one key.
