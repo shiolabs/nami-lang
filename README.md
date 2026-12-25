@@ -17,32 +17,36 @@ This is the language [nami](https://github.com/shiolabs/nami)'s files are writte
 
 ```hcl
 from nixpkgs import {
-    ripgrep
-    nodejs
+    firefox
+    python3
     git
 }
 
-user ada {
+system laptop {
+    timezone Europe/Copenhagen
     packages {
-        ripgrep
-        nodejs 22
+        firefox
+        python3 3.12
         git {
-            ~/.gitconfig {
-                user {
-                    name "Ada Lovelace"
+            /etc/gitconfig {
+                init {
+                    defaultBranch "main"
                 }
             }
         }
     }
-    environment {
-        EDITOR "vim"
+    users {
+        ada {
+            admin true
+        }
     }
+    services cups.socket  // printing
 }
 ```
 
 - **One thing to a line.** A name, then its value or a `{ }` block.
 - **Every package is imported**, so you can see where it comes from.
-- **A package's settings are in its block.** Here nami writes `~/.gitconfig` in git's own format.
+- **A package's settings are in its block.** Here nami writes `/etc/gitconfig` in git's own format.
 - **`//` starts a comment.**
 
 There are no variables, conditions, loops or functions. What the file says is what you get.
