@@ -1,0 +1,18 @@
+package acme-desktop {
+	provides desktop {
+		session      sway
+		lock-command "swaylock"
+	}
+	packages {
+		sway
+		swaylock
+		foot
+		waybar
+	}
+	authentication {
+		swaylock `
+			auth required /run/current-system/sw/lib/security/pam_unix.so
+			account required /run/current-system/sw/lib/security/pam_unix.so
+			`
+	}
+}

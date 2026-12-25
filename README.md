@@ -39,7 +39,7 @@ A file holds one `system`, `user` or `package`, or any number of `test`s.
 | `packages` | What is installed. |
 | `exclude` | What isn't, even if a package lists it. |
 | `version`, `source` | A package's release, and where it comes from. |
-| `provides` | A part of the computer a package can be, and what that needs: `provides desktop { session ... lock-command ... }`, `provides login-screen { service ... }`, `provides kernel { package-set ... }`. |
+| `provides` | A part of the computer a package can be, and what that needs: `provides desktop { session ... lock-command ... }`, `provides login-screen { service ... }`, `provides kernel { package-set ... }`, `provides distribution { id ... name ... }`. |
 | `desktop`, `login-screen`, `kernel` | The one a computer has: a package that provides one. |
 | `requires` | What must be present to build or run it. |
 | `build`, `install` | The commands that do, if the standard ones don't fit. |
@@ -53,6 +53,11 @@ A file holds one `system`, `user` or `package`, or any number of `test`s.
 built, and one that doesn't pass isn't kept; in a file of tests, on the computer. By a name: `test "it runs" { command ... expect ... }`.
 
 Under a person in `users`: `admin`, `name`, `groups`, and `ssh-key`, the line of their .pub file.
+
+## A distribution of your own
+
+It's a package like any other, that says who it is and lists what it's made of: `examples/distribution`.
+Someone's computer lists it, and adds their own.
 
 ## In a program
 

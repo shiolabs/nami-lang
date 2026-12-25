@@ -1,0 +1,23 @@
+package acme-greeter {
+	provides login-screen {
+		service greetd
+	}
+	packages {
+		greetd
+		tuigreet
+	}
+	files {
+		/etc/greetd/config.toml {
+			terminal {
+				vt 1
+			}
+			default_session {
+				user    "greeter"
+				command "/run/current-system/sw/bin/tuigreet --greeting 'Acme OS' --cmd sway"
+			}
+		}
+		/etc/sysusers.d/acme-greeter.conf `
+			u greeter - "Login screen" /var/empty
+			`
+	}
+}

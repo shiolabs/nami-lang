@@ -1,0 +1,21 @@
+// Acme OS: a small distribution, on nami's own base.
+package acme-os {
+	provides distribution {
+		id       acme
+		name     "Acme OS"
+		homepage "https://acme.example"
+	}
+	packages {
+		../base
+		../graphical-base
+		../firewall
+		../acme-greeter
+		../acme-desktop
+	}
+	exclude command-line-tools
+	files {
+		/etc/issue `
+			Welcome to Acme OS.
+			`
+	}
+}

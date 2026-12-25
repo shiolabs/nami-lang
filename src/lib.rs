@@ -848,7 +848,7 @@ system laptop {
         }
     }
 
-    const EXAMPLES: [&str; 4] = [include_str!("../examples/laptop.nami"), include_str!("../examples/ripgrep.nami"), include_str!("../examples/desktops/hyprland-desktop/package.nami"), include_str!("../examples/checks.nami")];
+    const EXAMPLES: [&str; 7] = [include_str!("../examples/laptop.nami"), include_str!("../examples/ripgrep.nami"), include_str!("../examples/desktops/hyprland-desktop/package.nami"), include_str!("../examples/checks.nami"), include_str!("../examples/distribution/acme-os/package.nami"), include_str!("../examples/distribution/acme-desktop/package.nami"), include_str!("../examples/distribution/acme-greeter/package.nami")];
 
     #[test]
     fn what_was_read_put_back_changes_nothing() {
