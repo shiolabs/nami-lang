@@ -388,6 +388,11 @@ impl Editor<'_> {
                 add(word, v);
             }
         }
+        if self.kind == "project" {
+            // (Its own, said there, come from nowhere else.)
+            let files: Vec<Value> = want.get("services").and_then(Value::as_sequence).into_iter().flatten().filter(|v| v.as_str().or_else(|| one(v).map(|(k, _)| k)).is_some_and(|n| n.contains('/') && n.ends_with(".nami"))).cloned().collect();
+            add("services", &files.into());
+        }
         for f in want.get("files").and_then(Value::as_mapping).into_iter().flatten().filter_map(|(_, f)| f.as_mapping()) {
             FILE_SETS.iter().filter_map(|k| f.get(*k)).filter(|v| v.is_sequence()).for_each(|v| add("tools", v));
         }
@@ -476,7 +481,7 @@ impl Editor<'_> {
 
     /// What `value` under `word` is called here: the name it's imported by, else as it is.
     fn here(&self, word: &str, value: &str) -> String {
-        if !PACKAGES.contains(&word) {
+        if !is_imported(&self.kind, word) {
             return value.to_string();
         }
         let address = address_of(&self.kind, word, value);

@@ -66,6 +66,14 @@ const WAS: [(&str, &str); 7] = [("without", "exclude"), ("env", "environment"), 
 /// none keeps the name it has.
 const NAMELESS: [&str; 2] = ["agents", "system"];
 
+/// Which block a file in the language is: `system`, `user`, `package`...
+pub fn kind(text: &str) -> Option<&'static str> {
+    if !is(text) {
+        return None;
+    }
+    file(text).ok()?.sections.first().and_then(|s| KINDS.into_iter().find(|k| *k == s.kind))
+}
+
 /// Whether `text` is in the language: what it says first is one of its blocks or an import.
 /// (In YAML a key ends in `:`, so `system laptop {` is never the start of any.)
 pub fn is(text: &str) -> bool {
@@ -754,6 +762,9 @@ fn is_ours(name: &str) -> bool {
 
 /// `address` (`nixpkgs:firefox`, `../packages/lint`) as `word` has it in YAML.
 fn in_yaml(kind: &str, word: &str, address: &str) -> String {
+    if word == "services" {
+        return format!("{address}.nami");
+    }
     match address.split_once(':') {
         // A package's `packages:` have the catalog's by name, and nami's by where they are.
         Some(("nixpkgs", n)) if word == "packages" && !matches!(kind, "project" | "service") && is_ours(n) => format!("nixpkgs:{n}"),
@@ -765,8 +776,16 @@ fn in_yaml(kind: &str, word: &str, address: &str) -> String {
     }
 }
 
+/// Whether what's in `word` is imported: packages, and the files a project's services are.
+fn is_imported(kind: &str, word: &str) -> bool {
+    PACKAGES.contains(&word) || kind == "project" && word == "services"
+}
+
 /// The address of what YAML has as `name` there.
 fn address_of(kind: &str, word: &str, name: &str) -> String {
+    if word == "services" {
+        return name.strip_suffix(".nami").unwrap_or(name).to_string();
+    }
     let theirs = match word {
         "packages" => matches!(kind, "package" | "project" | "service"),
         "requires" | "runtime-requires" | "extends" | "tools" => true,
@@ -797,6 +816,8 @@ fn resolve(kind: &str, rows: &mut [Row], imports: &[Import], used: &mut std::col
             *node = Node::Word(in_yaml(kind, word, &i.address));
         } else if is_addressed(word, name) {
             direct.insert(name.clone());
+        } else if word == "services" {
+            // One the project says itself, here: `web { run "npm start" }`.
         } else {
             let at = if is_ours(name) && matches!(kind, "system" | "user" | "setup") { "nami" } else { "nixpkgs" };
             return Err(hinted(line, format!("{name}: where is it from?"), format!("Import it at the top: from {at} import {name}")));
@@ -821,7 +842,7 @@ fn resolve(kind: &str, rows: &mut [Row], imports: &[Import], used: &mut std::col
     };
     for r in rows {
         let word = text(&r.name).unwrap_or_default().to_string();
-        if PACKAGES.contains(&word.as_str()) && word != "tools" {
+        if is_imported(kind, &word) && word != "tools" {
             names(&word, r)?;
         } else if word == "files" {
             // What makes a file: its `tools`, and the packages it's made from.
@@ -1015,6 +1036,26 @@ system laptop {
         same("agents {\n\tallow {\n\t\tinstall\n\t\tremove\n\t}\n\tsources      nixpkgs\n\tmax-download \"4 GB\"\n\ttry-first    true\n}\n", "allow:\n  - install\n  - remove\nsources:\n  - nixpkgs\nmax-download: 4 GB\ntry-first: true\n");
         same("from nixpkgs import jq\n\nsetup work {\n\ttimezone UTC\n\tpackages jq\n}\n", "timezone: UTC\npackages:\n  - jq\n");
         same("from nixpkgs import {\n\tglib\n\tgtk4\n}\n\npackage app {\n\tversion 1.0\n\trequires glib\n\truntime-requires gtk4\n}\n", "name: app\nversion: \"1.0\"\ndeps:\n  - glib\nruntime-deps:\n  - gtk4\n");
+    }
+
+    /// A project's service files are imported as packages are; one it says itself isn't.
+    #[test]
+    fn a_projects_services_are_imported() {
+        let text = "from ./services import {\n\tpostgres\n\tredis as cache\n}\n\nproject shop {\n\tservices {\n\t\tpostgres {\n\t\t\tport 5433\n\t\t}\n\t\tcache\n\t\tweb {\n\t\t\trun \"npm start\"\n\t\t}\n\t}\n}\n";
+        let v = yaml("services:\n  - ./services/postgres.nami:\n      port: 5433\n  - ./services/redis.nami\n  - web:\n      run: npm start\n");
+        assert_eq!(from_str(text).unwrap(), v);
+        assert_eq!(put(text, &v).unwrap(), text);
+        assert_eq!(put("project shop {\n}\n", &v).unwrap(), text.replace("redis as cache", "redis").replace("\t\tcache\n", "\t\tredis\n"));
+        // Taken out, its import goes too.
+        let one = yaml("services:\n  - ./services/redis.nami\n");
+        assert_eq!(put(text, &one).unwrap(), "from ./services import {\n\tredis as cache\n}\n\nproject shop {\n\tservices {\n\t\tcache\n\t}\n}\n");
+        // By its path still, for whoever writes it so.
+        let direct = "project shop {\n\tservices ./services/redis.nami\n}\n";
+        assert_eq!(from_str(direct).unwrap(), one);
+        assert_eq!(put(direct, &one).unwrap(), direct);
+        assert_eq!(wrong("from ./services import redis\nproject shop {\n}\n").1, "redis is imported and never used");
+        // A computer's are its packages' own, by their names.
+        assert!(from_str("system x {\n\tservices docker.socket\n}\n").is_ok());
     }
 
     #[test]
