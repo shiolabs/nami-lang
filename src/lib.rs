@@ -47,6 +47,9 @@ const SETS: [&str; 9] = ["packages", "exclude", "services", "requires", "setuid"
 const FILE_SETS: [&str; 2] = ["tools", "packages"];
 /// And under a person: the groups they're in, and what a child goes without. (`ssh-key` too, when it's several.)
 const USER_SETS: [&str; 2] = ["groups", "without"];
+/// Where a package can come from besides a folder and a repository, by the name it's imported
+/// from. (YAML has them in front: `flathub:org.gimp.GIMP`.)
+const SOURCES: [&str; 14] = ["nixpkgs", "flathub", "aur", "cask", "formula", "appstore", "pypi", "npm", "crates", "go", "gem", "dotnet", "hackage", "luarocks"];
 /// Words with another name in YAML.
 const YAML: [(&str, &str); 5] = [("exclude", "without"), ("environment", "env"), ("requires", "deps"), ("authentication", "login"), ("build-environment", "build-env")];
 /// YAML's names, for whoever writes one here.
@@ -293,16 +296,41 @@ impl Reader {
     }
 }
 
+/// How a package at `address` is imported: from where, its name there, and the name to give it
+/// here. None for one that needs no import, or can't be.
+pub fn import_of(address: &str) -> Option<(String, String, String)> {
+    let (from, name) = if let Some((source, name)) = address.split_once(':').filter(|(s, _)| SOURCES.contains(s)) {
+        (source.to_string(), name)
+    } else if let Some(rest) = address.strip_prefix("github:") {
+        let (repo, name) = rest.split_once("/packages/").filter(|(repo, n)| repo.split('/').count() == 2 && !n.contains(['/', '@', '#']))?;
+        (format!("github.com/{repo}"), name)
+    } else {
+        // (A file, `./work.nami.yaml`, isn't a package.)
+        let (folder, name) = address.rsplit_once('/').filter(|(d, n)| d.starts_with('.') && !n.contains(".nami"))?;
+        (folder.to_string(), name)
+    };
+    if !bare(&from) || !bare(name) {
+        return None;
+    }
+    // org.gimp.GIMP is gimp; @scope/tool@3, golang.org/x/tools/gopls and owner/tap/app their last part.
+    let last = name.rsplit('/').next().unwrap_or(name);
+    let last = last.split('@').next().unwrap_or(last);
+    let here = if from == "flathub" { last.rsplit('.').next().unwrap_or(last).to_lowercase() } else { last.to_string() };
+    Some((from, name.to_string(), if bare(&here) { here } else { name.to_string() }))
+}
+
 /// The names an import brings: as it has them here, their addresses, and their lines.
 fn import(r: &mut Reader, line: usize) -> Result<Vec<(String, String, usize)>, Mistake> {
     let Token::Word(source) = r.next().0 else { return Err(mistake(line, "from needs a folder or an address")) };
-    let address = |name: &str| match source.split_once('/').or(Some((source.as_str(), ""))) {
+    let address = |name: &str| if SOURCES.contains(&source.as_str()) {
+        Some(format!("{source}:{name}"))
+    } else { match source.split_once('/').or(Some((source.as_str(), ""))) {
         _ if source == "." || source == ".." || source.starts_with("./") || source.starts_with("../") => Some(format!("{}/{name}", source.trim_end_matches('/'))),
         Some(("github.com", repo)) if repo.split('/').count() == 2 && repo.split('/').all(|p| !p.is_empty()) => Some(format!("github:{repo}/packages/{name}")),
         _ => None,
-    };
+    } };
     if address("x").is_none() {
-        return Err(hinted(line, format!("{source} isn't somewhere nami imports from"), "A folder is written ./desktops, and a repository github.com/owner/name."));
+        return Err(hinted(line, format!("{source} isn't somewhere nami imports from"), format!("A folder is written ./desktops, a repository github.com/owner/name, and the others are {}.", SOURCES.join(", "))));
     }
     if r.next().0 != Token::Word("import".into()) {
         return Err(mistake(line, format!("from {source} needs import, and the names")));
@@ -473,6 +501,7 @@ struct Section {
     title_at: (usize, usize),
 }
 
+#[derive(Clone)]
 struct Import {
     /// The name it has here, and the address nami reads it by.
     here: String,
@@ -785,6 +814,37 @@ system laptop {
     fn checks_are_tests() {
         let t = from_str("test `rg --version` \"ripgrep\"\ntest \"it runs\" {\n\tcommand `systemctl is-active x`\n\texpect  \"^active\"\n}\n").unwrap();
         assert_eq!(t, yaml("rg --version:\n  run: rg --version\n  expect: ripgrep\nit runs:\n  run: systemctl is-active x\n  expect: ^active\n"));
+    }
+
+    #[test]
+    fn from_every_source() {
+        let text = "// Ada's.\nfrom flathub import org.gimp.GIMP as gimp\nfrom npm import {\n\tprettier\n\t@biomejs/biome as biome\n}\n\nuser ada {\n\tpackages {\n\t\tgit\n\t\tgimp\n\t\tprettier\n\t\tbiome 2.1\n\t\taur:yay  // still read\n\t}\n}\n";
+        let v = from_str(text).unwrap();
+        assert_eq!(v["packages"], yaml("- git\n- flathub:org.gimp.GIMP\n- npm:prettier\n- \"npm:@biomejs/biome\": \"2.1\"\n- aur:yay\n"));
+        assert_eq!(put(text, &v).unwrap(), text, "one written with its source in front stays");
+        // One added brings its import: into the place's own when it has several, else a line.
+        let with = |more: &[&str]| {
+            let mut w = v.clone();
+            w["packages"].as_sequence_mut().unwrap().extend(more.iter().map(|m| Value::from(*m)));
+            let t = put(text, &w).unwrap();
+            assert_eq!(from_str(&t).unwrap(), w, "{t}");
+            t
+        };
+        let t = with(&["npm:typescript"]);
+        assert!(t.contains("\t@biomejs/biome as biome\n\ttypescript\n}\n") && t.contains("still read\n\t\ttypescript\n"), "{t}");
+        let t = with(&["flathub:org.inkscape.Inkscape"]);
+        assert!(t.contains("from flathub import {\n\torg.gimp.GIMP as gimp\n\torg.inkscape.Inkscape as inkscape\n}\n"), "{t}");
+        let t = with(&["github:ada/tools/packages/lint", "go:golang.org/x/tools/gopls"]);
+        assert!(t.contains("\n}\nfrom github.com/ada/tools import lint\nfrom go import golang.org/x/tools/gopls as gopls\n\nuser ada"), "{t}");
+        // Its name is taken: one that says where it's from.
+        let t = with(&["aur:git", "cask:git"]);
+        assert!(t.contains("from aur import git as git-aur\nfrom cask import git as git-cask\n"), "{t}");
+        // The first import of a file goes over it all.
+        let t = put("user ada {\n\tpackages git\n}\n", &yaml("packages:\n  - git\n  - crates:ripgrep\n")).unwrap();
+        assert_eq!(t, "from crates import ripgrep\n\nuser ada {\n\tpackages {\n\t\tgit\n\t\tripgrep\n\t}\n}\n");
+        // And goes with the last use of what it brought.
+        assert_eq!(put(&t, &yaml("packages:\n  - git\n")).unwrap().trim_start(), "user ada {\n\tpackages {\n\t\tgit\n\t}\n}\n");
+        assert_eq!(wrong("from flatub import x\nuser a { }\n"), (1, "flatub isn't somewhere nami imports from".into()));
     }
 
     #[test]

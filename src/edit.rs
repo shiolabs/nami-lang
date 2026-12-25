@@ -21,7 +21,8 @@ struct Editor<'a> {
     comments: Vec<&'a str>,
     /// One step of indentation, as the file has it.
     step: String,
-    imports: &'a [Import],
+    /// The file's, and those what's new needs (on no line yet).
+    imports: Vec<Import>,
     changes: Vec<Change>,
 }
 
@@ -35,10 +36,11 @@ pub fn put(text: &str, want: &Value) -> Result<String, Mistake> {
         comments[i] = lines[i].get(end..).filter(|c| c.trim_start().starts_with("//")).unwrap_or("");
     }
     let step = lines.iter().map(|l| &l[..l.len() - l.trim_start().len()]).find(|p| !p.is_empty()).unwrap_or("\t").to_string();
-    let mut e = Editor { lines, comments, step, imports: &f.imports, changes: Vec::new() };
+    let mut e = Editor { lines, comments, step, imports: f.imports, changes: Vec::new() };
     if f.sections.iter().all(|s| s.kind == "test") {
         e.tests(&f.sections, want)?;
     } else {
+        e.needed(&f.sections, want);
         for s in &f.sections {
             e.section(s, want)?;
         }
@@ -357,6 +359,76 @@ impl Editor<'_> {
         Ok(out)
     }
 
+    /// The imports for what's new in the lists: from a source, a repository or a folder, by a name
+    /// that's free. (What the file writes with its source in front already stays so.)
+    fn needed(&mut self, sections: &[Section], want: &Mapping) {
+        const LISTS: [&str; 6] = ["packages", "without", "deps", "desktop", "login-screen", "kernel"];
+        let mut written = std::collections::HashSet::new();
+        for r in sections.iter().filter_map(|s| match &s.body { Node::Rows(r) => Some(r), _ => None }).flatten() {
+            match r.values.first() {
+                Some(Node::Rows(of)) => written.extend(of.iter().filter_map(|m| super::text(&m.name).map(String::from))),
+                Some(Node::Word(w) | Node::Text(w)) => {
+                    written.insert(w.clone());
+                }
+                _ => {}
+            }
+        }
+        let names: Vec<&str> = LISTS.iter().filter_map(|k| want.get(*k)).flat_map(|v| v.as_sequence().map_or_else(|| vec![v], |l| l.iter().collect())).filter_map(|v| v.as_str().or_else(|| one(v).map(|(k, _)| k))).collect();
+        let mut taken: std::collections::HashSet<String> = names.iter().map(|n| n.to_string()).chain(self.imports.iter().filter(|i| names.contains(&i.address.as_str())).map(|i| i.here.clone())).collect();
+        let mut new: Vec<(String, Vec<String>)> = Vec::new();
+        for address in names {
+            if written.contains(address) || self.imports.iter().any(|i| i.address == address) {
+                continue;
+            }
+            let Some((from, there, short)) = import_of(address) else { continue };
+            let source = from.trim_start_matches(['.', '/']).rsplit('/').next().filter(|s| !s.is_empty()).unwrap_or("other").to_string();
+            let Some(here) = [short.clone(), format!("{short}-{source}"), there.clone()].into_iter().find(|h| bare(h) && !taken.contains(h)) else { continue };
+            taken.insert(here.clone());
+            let line = if here == there { there } else { format!("{there} as {here}") };
+            match new.iter_mut().find(|(f, _)| *f == from) {
+                Some((_, l)) => l.push(line),
+                None => new.push((from, vec![line])),
+            }
+            self.imports.push(Import { here, address: address.to_string(), line: 0, all: (0, 0) });
+        }
+        // Where each goes: with the others from there, else a line of its own after the last.
+        let old: Vec<Import> = self.imports.iter().filter(|i| i.line > 0).cloned().collect();
+        let mut lines = Vec::new();
+        for (from, names) in new {
+            let same = old.iter().find(|i| self.lines[i.all.0 - 1].trim_start().strip_prefix("from ").and_then(|r| r.split_whitespace().next()) == Some(from.as_str()));
+            match same {
+                Some(i) if i.all.1 > i.all.0 => {
+                    let with = names.iter().map(|n| format!("{}{n}", self.step)).collect();
+                    self.changes.push(Change { from: i.all.1 - 1, to: i.all.1 - 1, with });
+                }
+                Some(i) if !self.changes.iter().any(|c| c.from == i.all.0 - 1) => {
+                    let l = self.lines[i.all.0 - 1];
+                    let (head, first) = l.split_once(" import ").unwrap_or((l, ""));
+                    let mut with = vec![format!("{head} import {{"), format!("{}{}", self.step, first.trim())];
+                    with.extend(names.iter().map(|n| format!("{}{n}", self.step)));
+                    with.push("}".into());
+                    self.change(i.all.0, i.all.0, with);
+                }
+                _ => match names.as_slice() {
+                    [one] => lines.push(format!("from {from} import {one}")),
+                    l => {
+                        lines.push(format!("from {from} import {{"));
+                        lines.extend(l.iter().map(|n| format!("{}{n}", self.step)));
+                        lines.push("}".into());
+                    }
+                },
+            }
+        }
+        if lines.is_empty() {
+            return;
+        }
+        let at = old.iter().map(|i| i.all.1).max().unwrap_or(0);
+        if at == 0 && self.lines.first().is_some_and(|l| !l.trim().is_empty()) {
+            lines.push(String::new());
+        }
+        self.changes.push(Change { from: at, to: at, with: lines });
+    }
+
     /// Imports nothing uses any more go, as an unused one is a mistake.
     fn unused(&mut self, want: &Mapping) {
         let listed: std::collections::HashSet<&str> = ["packages", "without", "deps", "desktop"]
@@ -366,7 +438,7 @@ impl Editor<'_> {
             .chain(PICKS.iter().filter_map(|k| want.get(*k)))
             .filter_map(|v| v.as_str().or_else(|| one(v).map(|(k, _)| k)))
             .collect();
-        let gone: Vec<&Import> = self.imports.iter().filter(|i| !listed.contains(i.address.as_str())).collect();
+        let gone: Vec<Import> = self.imports.iter().filter(|i| i.line > 0 && !listed.contains(i.address.as_str())).cloned().collect();
         let mut whole = std::collections::BTreeSet::new();
         for i in &gone {
             let all = self.imports.iter().filter(|o| o.all == i.all).count();

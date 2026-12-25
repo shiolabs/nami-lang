@@ -28,6 +28,7 @@ One rule: a line is a name, with a value or a block after it when it takes one.
 | `[ ... ]` | A list in another program's settings, where order counts. |
 | `secret "..."` | A sealed secret. |
 | `from ./desktops import hyprland-desktop` | A package from a folder, or from `github.com/owner/name`. `as` gives it another name; several go in `{ }`. |
+| `from flathub import org.gimp.GIMP as gimp` | One from another source: `nixpkgs`, `flathub`, `aur`, `cask`, `formula`, `appstore`, `pypi`, `npm`, `crates`, `go`, `gem`, `dotnet`, `hackage` or `luarocks`. A name with no import is the catalog's, nixpkgs. |
 | `// ...` | A comment. |
 
 A file holds one `system`, `user` or `package`, or any number of `test`s.
