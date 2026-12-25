@@ -1,0 +1,84 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "nami",
+  "scopeName": "source.nami",
+  "fileTypes": ["nami"],
+  "patterns": [{ "include": "#comment" }, { "include": "#import" }, { "include": "#test" }, { "include": "#kind" }, { "include": "#line" }],
+  "repository": {
+    "comment": { "name": "comment.line.double-slash.nami", "match": "(?<=^|\\s)//.*$" },
+    "import": {
+      "begin": "^\\s*(from)\\s+(\\S+)\\s+(import)\\b",
+      "beginCaptures": {
+        "1": { "name": "keyword.control.import.nami" },
+        "2": { "name": "support.class.source.nami" },
+        "3": { "name": "keyword.control.import.nami" }
+      },
+      "end": "(?=^\\s*[^\\s}])|(\\})|$(?<!\\{)",
+      "endCaptures": { "1": { "name": "punctuation.section.block.end.nami" } },
+      "patterns": [
+        {
+          "begin": "\\{",
+          "beginCaptures": { "0": { "name": "punctuation.section.block.begin.nami" } },
+          "end": "(?=\\})",
+          "patterns": [{ "include": "#comment" }, { "include": "#as" }]
+        },
+        { "include": "#comment" },
+        { "include": "#as" }
+      ]
+    },
+    "as": { "name": "keyword.control.import.nami", "match": "(?<=\\s)as(?=\\s)" },
+    "kind": {
+      "match": "^(system|user|package|setup|project|service|plugin|theme|agents)\\b(?:\\s+([^\\s{]+))?",
+      "captures": { "1": { "name": "storage.type.nami" }, "2": { "name": "entity.name.type.nami" } }
+    },
+    "test": { "match": "^\\s*(test)(?=\\s+[\"`])", "captures": { "1": { "name": "storage.type.nami" } } },
+    "line": {
+      "patterns": [
+        { "include": "#test" },
+        {
+          "comment": "A block: its name, and the brace on its line.",
+          "match": "^\\s*(\"(?:[^\"\\\\]|\\\\.)*\"|[^\\s{}\\[\\]\"`]+)(?=\\s+(?:[^\\s{}\\[\\]\"`]+\\s+)?\\{\\s*(?://.*)?$)",
+          "captures": { "1": { "name": "entity.name.function.nami" } }
+        },
+        {
+          "comment": "A name with a value after it.",
+          "match": "^\\s*(\"(?:[^\"\\\\]|\\\\.)*\"|[^\\s{}\\[\\]\"`/][^\\s{}\\[\\]\"`]*)(?=\\s+[^\\s{/])",
+          "captures": { "1": { "name": "variable.other.property.nami" } }
+        },
+        { "include": "#value" }
+      ]
+    },
+    "value": {
+      "patterns": [
+        { "include": "#comment" },
+        { "name": "keyword.other.secret.nami", "match": "\\bsecret(?=\\s+[\"`])" },
+        {
+          "comment": "Text of several lines, to a backtick on a line of its own.",
+          "name": "string.quoted.other.multiline.nami",
+          "begin": "`\\s*$",
+          "end": "^\\s*`\\s*$",
+          "patterns": [{ "include": "#placeholder" }]
+        },
+        { "name": "string.quoted.other.nami", "begin": "`", "end": "`|$", "patterns": [{ "include": "#placeholder" }] },
+        {
+          "name": "string.quoted.double.nami",
+          "begin": "\"",
+          "end": "\"|$",
+          "patterns": [
+            { "name": "constant.character.escape.nami", "match": "\\\\(?:[nte\"\\\\]|u\\{[0-9a-fA-F]+\\})" },
+            { "include": "#placeholder" }
+          ]
+        },
+        { "name": "constant.language.nami", "match": "(?<=\\s|\\[)(?:true|false|none)(?=\\s|\\]|$)" },
+        { "name": "constant.numeric.nami", "match": "(?<=\\s|\\[)-?\\d[\\w.:-]*(?=\\s|\\]|$)" },
+        { "name": "punctuation.section.block.nami", "match": "[{}\\[\\]]" }
+      ]
+    },
+    "placeholder": {
+      "patterns": [
+        { "name": "constant.character.escape.nami", "match": "\\{\\{[a-z][a-z0-9._-]*\\}\\}" },
+        { "name": "variable.parameter.placeholder.nami", "match": "(?<!\\$)\\{[a-z][a-z0-9._-]*\\}" }
+      ]
+    }
+  }
+}

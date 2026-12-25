@@ -1,0 +1,16 @@
+{
+  "name": "nami",
+  "displayName": "nami",
+  "description": "Highlighting for nami's files (.nami)",
+  "version": "0.1.0",
+  "publisher": "shiolabs",
+  "license": "MIT",
+  "repository": { "type": "git", "url": "https://github.com/shiolabs/nami-lang" },
+  "engines": { "vscode": "^1.75.0" },
+  "categories": ["Programming Languages"],
+  "contributes": {
+    "languages": [{ "id": "nami", "aliases": ["nami"], "extensions": [".nami"], "configuration": "./language-configuration.json" }],
+    "grammars": [{ "language": "nami", "scopeName": "source.nami", "path": "./syntaxes/nami.tmLanguage.json" }],
+    "configurationDefaults": { "[nami]": { "editor.insertSpaces": false, "editor.tabSize": 4 } }
+  }
+}

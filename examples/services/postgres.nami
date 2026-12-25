@@ -6,9 +6,11 @@ service postgres {
 		postgresql
 	}
 	port 5432
-	run "postgres -D {state}/data -p {port} -k {sockets}"
-	ready "pg_isready -h 127.0.0.1 -p {port}"
+	// Once, before its first start.
+	init "initdb -D {state}/data -U postgres --auth=trust --encoding=UTF8 --no-locale"
+	run "postgres -D {state}/data -p {port} -k {sockets} -c listen_addresses=localhost"
+	ready "pg_isready -h {sockets} -p {port}"
 	exports {
-		DATABASE_URL "postgresql://127.0.0.1:{port}/postgres"
+		DATABASE_URL "postgresql://postgres@localhost:{port}/postgres"
 	}
 }

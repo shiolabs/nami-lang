@@ -6,6 +6,7 @@
   <a href="docs/language.md">The language</a> ·
   <a href="examples">Examples</a> ·
   <a href="docs/grammar.md">Grammar</a> ·
+  <a href="editors">Editors</a> ·
   <a href="https://github.com/shiolabs/nami">nami</a>
 </p>
 
