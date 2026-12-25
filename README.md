@@ -36,7 +36,7 @@ One rule: a line is a name, with a value or a block after it when it takes one.
 | `from nixpkgs import firefox` | Where a package comes from. Every package is imported; several go in `{ }`, and `as` gives one another name. |
 | `from flathub import org.gimp.GIMP as gimp` | The other sources: `nami` (nami's own packages), `flathub`, `aur`, `cask`, `formula`, `appstore`, `pypi`, `npm`, `crates`, `go`, `gem`, `dotnet`, `hackage` and `luarocks`. |
 | `from ./desktops import hyprland-desktop` | One from a folder, or from `github.com/owner/name`. |
-| `from ./services import postgres` | A project's service, from its file. One the project says itself, `web { run ... }`, needs no import. |
+| `from nami import postgres` | In a project's `services`: a service nami has. From a file of yours: `from ./services import postgres`. One the project says itself, `web { run ... }`, needs no import. |
 | `// ...` | A comment. |
 
 A file holds one of these, or any number of `test`s:

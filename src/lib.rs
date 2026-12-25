@@ -763,7 +763,7 @@ fn is_ours(name: &str) -> bool {
 /// `address` (`nixpkgs:firefox`, `../packages/lint`) as `word` has it in YAML.
 fn in_yaml(kind: &str, word: &str, address: &str) -> String {
     if word == "services" {
-        return format!("{address}.nami");
+        return if address.starts_with("nami:") { address.to_string() } else { format!("{address}.nami") };
     }
     match address.split_once(':') {
         // A package's `packages:` have the catalog's by name, and nami's by where they are.
@@ -1046,6 +1046,11 @@ system laptop {
         assert_eq!(from_str(text).unwrap(), v);
         assert_eq!(put(text, &v).unwrap(), text);
         assert_eq!(put("project shop {\n}\n", &v).unwrap(), text.replace("redis as cache", "redis").replace("\t\tcache\n", "\t\tredis\n"));
+        // nami's own, with no file here.
+        let own = "from nami import postgres\n\nproject shop {\n\tservices {\n\t\tpostgres {\n\t\t\tport 5433\n\t\t}\n\t}\n}\n";
+        let theirs = yaml("services:\n  - nami:postgres:\n      port: 5433\n");
+        assert_eq!(from_str(own).unwrap(), theirs);
+        assert_eq!(put("project shop {\n}\n", &theirs).unwrap(), own);
         // Taken out, its import goes too.
         let one = yaml("services:\n  - ./services/redis.nami\n");
         assert_eq!(put(text, &one).unwrap(), "from ./services import {\n\tredis as cache\n}\n\nproject shop {\n\tservices {\n\t\tcache\n\t}\n}\n");

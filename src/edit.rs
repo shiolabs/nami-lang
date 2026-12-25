@@ -390,7 +390,7 @@ impl Editor<'_> {
         }
         if self.kind == "project" {
             // (Its own, said there, come from nowhere else.)
-            let files: Vec<Value> = want.get("services").and_then(Value::as_sequence).into_iter().flatten().filter(|v| v.as_str().or_else(|| one(v).map(|(k, _)| k)).is_some_and(|n| n.contains('/') && n.ends_with(".nami"))).cloned().collect();
+            let files: Vec<Value> = want.get("services").and_then(Value::as_sequence).into_iter().flatten().filter(|v| v.as_str().or_else(|| one(v).map(|(k, _)| k)).is_some_and(|n| n.contains('/') && n.ends_with(".nami") || n.starts_with("nami:"))).cloned().collect();
             add("services", &files.into());
         }
         for f in want.get("files").and_then(Value::as_mapping).into_iter().flatten().filter_map(|(_, f)| f.as_mapping()) {
