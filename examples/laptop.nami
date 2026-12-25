@@ -1,9 +1,11 @@
 // A computer with someone else's desktop, and two packages from a repository.
-from nami import namios-base
+from nami import {
+	namios-base
+	printing
+}
 from nixpkgs import {
 	firefox
 	python3
-	printing
 }
 from ./desktops import hyprland-desktop
 from github.com/shiolabs/nami-packages import {

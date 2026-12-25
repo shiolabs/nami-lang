@@ -1,0 +1,36 @@
+// What one person has, on any of their computers.
+from nixpkgs import {
+	ripgrep
+	nodejs
+	git
+	vim
+}
+from flathub import org.gimp.GIMP as gimp
+
+user ada {
+	packages {
+		ripgrep
+		nodejs 22
+		gimp
+		git {
+			~/.gitconfig {
+				user {
+					name  "Ada Lovelace"
+					email "ada@example.org"
+				}
+			}
+		}
+		vim {
+			~/.vimrc `
+				set number
+				syntax on
+				`
+		}
+	}
+	aliases {
+		ll "ls -la"
+	}
+	environment {
+		EDITOR "vim"
+	}
+}

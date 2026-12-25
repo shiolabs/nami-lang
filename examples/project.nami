@@ -1,0 +1,19 @@
+// A project's tools, tasks and database, the same for everyone who clones it.
+from nixpkgs import nodejs
+from ./services import postgres
+
+project shop {
+	packages {
+		nodejs 22
+	}
+	tasks {
+		dev  "npm run dev"
+		test "npm test"
+	}
+	services {
+		postgres
+		worker {
+			run "npm run worker"
+		}
+	}
+}

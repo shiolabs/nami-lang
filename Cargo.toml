@@ -4,7 +4,12 @@ version = "0.1.0"
 edition = "2021"
 description = "nami's language: what a computer, a person's setup or a package is, in plain words"
 license = "MIT"
+repository = "https://github.com/shiolabs/nami-lang"
+homepage = "https://namios.dev"
+readme = "README.md"
+keywords = ["nami", "configuration", "language", "declarative"]
 
 [dependencies]
 serde = "1"
+serde_json = { version = "1", features = ["preserve_order"] }
 serde_yaml = "0.9"

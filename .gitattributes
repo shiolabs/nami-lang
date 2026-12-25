@@ -1,0 +1,2 @@
+# Coloured close enough on GitHub, which does not know nami yet, and not counted as Go.
+*.nami linguist-language=Go linguist-detectable=false

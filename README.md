@@ -1,90 +1,90 @@
-# nami's language
+<p align="center">
+  <img src="docs/readme/hero.png" width="100%" alt="nami's language. Your computer, in a file you can read. Beside it, a file: from nixpkgs import firefox and python3; system laptop, with timezone Europe/Copenhagen, packages firefox and python3 3.12.">
+</p>
 
-What a computer, a person's setup or a package is, in plain words. nami reads it and makes it so.
+<p align="center">
+  <a href="docs/language.md">The language</a> ·
+  <a href="examples">Examples</a> ·
+  <a href="docs/grammar.md">Grammar</a> ·
+  <a href="https://github.com/shiolabs/nami">nami</a>
+</p>
 
-```
+This is the language [nami](https://github.com/shiolabs/nami)'s files are written in. One file says what a computer, a person's setup, a project or a package is, and nami makes it so.
+
+**Status:** new. nami reads it from its next release on, and words can still change.
+
+## Learn it in a minute
+
+```go
 from nixpkgs import {
-	firefox
-	python3
-	cups
+	ripgrep
+	nodejs
+	git
 }
 
-system laptop {
+user ada {
 	packages {
-		firefox
-		python3 3.12
+		ripgrep
+		nodejs 22
+		git {
+			~/.gitconfig {
+				user {
+					name "Ada Lovelace"
+				}
+			}
+		}
 	}
-	exclude cups
+	environment {
+		EDITOR "vim"
+	}
 }
 ```
 
-It describes, and never runs: no variables, conditions, loops or functions.
+- **One thing to a line.** A name, then its value or a `{ }` block.
+- **Every package is imported**, so you can see where it comes from.
+- **A package's settings are in its block.** Here nami writes `~/.gitconfig` in git's own format.
+- **`//` starts a comment.**
 
-## Reading it
+There are no variables, conditions, loops or functions. What the file says is what you get.
 
-One rule: a line is a name, with a value or a block after it when it takes one.
+## Mistakes are found before anything changes
 
-| Written | Means |
-|---|---|
-| `timezone Europe/Copenhagen` | One thing to a line. The word decides what it takes. |
-| `packages { ... }` | A set of names, each once. A set of one needs no `{ }`. |
-| `firefox`, `python3 3.12`, `git { ... }` | In a set: a name, a name at a version, a name with its own setup. |
-| `"..."` | Text. `\n`, `\t`, `\"` and `\\` are escapes. |
-| `` `...` `` | Text as it is. Long text ends at a backtick on a line of its own, and is indented as that is. |
-| `[ ... ]` | A list in another program's settings, where order counts. nami's own are always sets, in `{ }`. |
-| `secret "..."` | A sealed secret. |
-| `from nixpkgs import firefox` | Where a package comes from. Every package is imported; several go in `{ }`, and `as` gives one another name. |
-| `from flathub import org.gimp.GIMP as gimp` | The other sources: `nami` (what only nami has), `flathub`, `aur`, `cask`, `formula`, `appstore`, `pypi`, `npm`, `crates`, `go`, `gem`, `dotnet`, `hackage` and `luarocks`. |
-| `from ./desktops import hyprland-desktop` | One from a folder, or from `github.com/owner/name`. |
-| `from nami import postgres` | In a project's `services`: a service nami has. From a file of yours: `from ./services import postgres`. One the project says itself, `web { run ... }`, needs no import. |
-| `// ...` | A comment. |
+Each says the line, what's wrong and what to do:
 
-A file holds one of these, or any number of `test`s:
+```txt
+user.nami:3: ripgrep: where is it from?
+  Import it at the top: from nixpkgs import ripgrep
 
-| Block | Is |
-|---|---|
-| `system` | A computer. Its name can be left out. |
-| `user` | A person's setup on it. |
-| `package` | A package: how it's built, what it sets up, or both. |
-| `setup` | What several computers or people share. |
-| `project` | A project's tools, tasks and services. |
-| `service` | One service of a project. |
-| `plugin`, `theme` | A plugin or a theme of namiOS's desktop. |
-| `agents` | What AI agents may change without asking. |
+system.nami:4: timezone takes one value
+  Several go in { }, one to a line.
+```
 
-## The words
+## Try it
 
-| Word | Means |
-|---|---|
-| `packages` | What is installed. |
-| `exclude` | What isn't, even if a package lists it. In a program's own block, `docker { exclude setup }` is the program without the setup nami has for it. |
-| `version`, `source` | A package's release, and where it comes from. |
-| `provides` | A part of the computer a package can be, and what that needs: `provides desktop { session ... lock-command ... }`, `provides login-screen { service ... }`, `provides kernel { package-set ... }`, `provides distribution { id ... name ... }`. |
-| `desktop`, `login-screen`, `kernel` | The one a computer has: a package that provides one. |
-| `requires` | What must be present to build or run it. |
-| `runtime-requires` | What it opens only while it runs, when nami can't find that out itself. |
-| `build`, `install` | The commands that do, if the standard ones don't fit. |
-| `services` | Programs systemd runs in the background. |
-| `files` | Files placed on the system. |
-| `settings` | Values in the desktop's settings database. |
-| `environment` | Environment variables. |
-| `authentication` | The rules for checking who someone is (PAM). |
+You need Rust. nami itself isn't needed.
 
-`` test `command` "expected" `` is a command and what it has to say, a regular expression. In a package it's run on what was
-built, and one that doesn't pass isn't kept; in a file of tests, on the computer. By a name: `test "it runs" { command ... expect ... }`.
+```sh
+git clone https://github.com/shiolabs/nami-lang && cd nami-lang
+cargo run -- check examples/laptop.nami   # what's wrong, if anything
+cargo run -- json examples/laptop.nami    # what the file says, as JSON
+```
 
-Under a person in `users`: `admin`, `name`, `groups`, and `ssh-key`, the line of their .pub file.
+## Use it in a program
 
-## A distribution of your own
+```sh
+cargo add --git https://github.com/shiolabs/nami-lang
+```
 
-It's a package like any other, that says who it is and lists what it's made of: `examples/distribution`.
-Someone's computer lists it, and adds their own.
+```rust
+let mut setup = nami_lang::from_str(&text)?;   // the file, as a value
+setup["timezone"] = "UTC".into();
+let text = nami_lang::put(&text, &setup)?;     // the file, with that one line changed
+```
 
-## In a program
+`put` changes only the lines that differ. Your comments, order and layout stay.
 
-`nami_lang::from_str(text)` is the file as a value. `nami_lang::put(text, &value)` is the text with that
-value instead: only the lines that differ change, and comments, order and layout stay.
+## Ideas
 
-## Not yet
+Is a word unclear, or something hard to write? [Open an issue](https://github.com/shiolabs/nami-lang/issues) with the file you'd like to be able to write.
 
-A formatter. Editor support. The words can still change.
+MIT licence.

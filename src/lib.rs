@@ -1373,7 +1373,7 @@ system laptop {
         assert_eq!(wrong("system x {\n\tpackages vscode\n}\n").1, "vscode: where is it from?");
     }
 
-    const EXAMPLES: [&str; 7] = [include_str!("../examples/laptop.nami"), include_str!("../examples/ripgrep.nami"), include_str!("../examples/desktops/hyprland-desktop/package.nami"), include_str!("../examples/checks.nami"), include_str!("../examples/distribution/acme-os/package.nami"), include_str!("../examples/distribution/acme-desktop/package.nami"), include_str!("../examples/distribution/acme-greeter/package.nami")];
+    const EXAMPLES: [&str; 10] = [include_str!("../examples/user.nami"), include_str!("../examples/project.nami"), include_str!("../examples/services/postgres.nami"), include_str!("../examples/laptop.nami"), include_str!("../examples/ripgrep.nami"), include_str!("../examples/desktops/hyprland-desktop/package.nami"), include_str!("../examples/checks.nami"), include_str!("../examples/distribution/acme-os/package.nami"), include_str!("../examples/distribution/acme-desktop/package.nami"), include_str!("../examples/distribution/acme-greeter/package.nami")];
 
     #[test]
     fn what_was_read_put_back_changes_nothing() {
@@ -1385,7 +1385,7 @@ system laptop {
 
     #[test]
     fn a_change_is_its_own_lines() {
-        let text = EXAMPLES[0];
+        let text = include_str!("../examples/laptop.nami");
         let mut v = from_str(text).unwrap();
         v["timezone"] = "UTC".into();
         let packages = v["packages"].as_sequence_mut().unwrap();
@@ -1393,7 +1393,7 @@ system laptop {
         packages.push("gimp".into());
         let got = put(text, &v).unwrap();
         // An import goes with the last use of what it brought, and comes with the first.
-        let want = text.replace("\tprinting\n}", "\tprinting\n\tgimp\n}").replace("Europe/Copenhagen", "UTC").replace("	miniflux
+        let want = text.replace("\tpython3\n}", "\tpython3\n\tgimp\n}").replace("Europe/Copenhagen", "UTC").replace("	miniflux
 	atuin
 }", "	miniflux
 }").replace("		atuin
