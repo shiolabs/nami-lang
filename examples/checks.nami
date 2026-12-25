@@ -1,0 +1,6 @@
+test `rg --version` "^ripgrep"
+
+test "the network is up" {
+	command `systemctl is-active NetworkManager`
+	expect  "^active"
+}

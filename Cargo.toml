@@ -1,0 +1,10 @@
+[package]
+name = "nami-lang"
+version = "0.1.0"
+edition = "2021"
+description = "nami's language: what a computer, a person's setup or a package is, in plain words"
+license = "MIT"
+
+[dependencies]
+serde = "1"
+serde_yaml = "0.9"

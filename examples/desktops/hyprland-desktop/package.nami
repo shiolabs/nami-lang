@@ -1,0 +1,8 @@
+package hyprland-desktop {
+	packages {
+		hyprland
+		hyprlock
+		desktop
+		gnome-keyring
+	}
+}

@@ -1,0 +1,19 @@
+// A computer with someone else's desktop, and two packages from a repository.
+from ./desktops import hyprland-desktop
+from github.com/shiolabs/nami-packages import {
+	miniflux
+	atuin
+}
+
+system laptop {
+	timezone Europe/Copenhagen
+	packages {
+		namios-base
+		hyprland-desktop
+		firefox
+		python3 3.12
+		miniflux
+		atuin
+	}
+	exclude printing
+}

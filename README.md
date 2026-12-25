@@ -1,0 +1,55 @@
+# nami's language
+
+What a computer, a person's setup or a package is, in plain words. nami reads it and makes it so.
+
+```
+system laptop {
+	packages {
+		firefox
+		python3 3.12
+	}
+	exclude printing
+}
+```
+
+It describes, and never runs: no variables, conditions, loops or functions.
+
+## Reading it
+
+One rule: a line is a name, with a value or a block after it when it takes one.
+
+| Written | Means |
+|---|---|
+| `timezone Europe/Copenhagen` | One thing to a line. The word decides what it takes. |
+| `packages { ... }` | A set of names, each once. A set of one needs no `{ }`. |
+| `firefox`, `python3 3.12`, `git { ... }` | In a set: a name, a name at a version, a name with its own setup. |
+| `"..."` | Text. `\n`, `\t`, `\"` and `\\` are escapes. |
+| `` `...` `` | Text as it is. Long text ends at a backtick on a line of its own, and is indented as that is. |
+| `[ ... ]` | A list in another program's settings, where order counts. |
+| `secret "..."` | A sealed secret. |
+| `from ./desktops import hyprland-desktop` | A package from a folder, or from `github.com/owner/name`. `as` gives it another name; several go in `{ }`. |
+| `// ...` | A comment. |
+
+A file holds one `system`, `user` or `package`, or any number of `test`s.
+
+## The words
+
+| Word | Means |
+|---|---|
+| `packages` | What is installed. |
+| `exclude` | What isn't, even if a package lists it. |
+| `version`, `source` | A package's release, and where it comes from. |
+| `requires` | What must be present to build or run it. |
+| `build`, `install` | The commands that do, if the standard ones don't fit. |
+| `services` | Programs systemd runs in the background. |
+| `files` | Files placed on the system. |
+| `settings` | Values in the desktop's settings database. |
+| `environment` | Environment variables. |
+| `authentication` | The rules for checking who someone is (PAM). |
+
+`` test `command` "expected" `` is a command and what it has to say, a regular expression.
+
+## Not yet
+
+`provides`, and a `test` inside a package. A formatter. Editor support. Writing the language, for
+programs that change a file and keep its comments.

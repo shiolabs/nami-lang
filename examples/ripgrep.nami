@@ -1,0 +1,12 @@
+package ripgrep {
+	version 16.0.0
+	source  https://github.com/BurntSushi/ripgrep/archive/refs/tags/16.0.0.tar.gz
+	requires {
+		pkg-config
+		pcre2
+	}
+	cargo-flags {
+		"--features"
+		"pcre2"
+	}
+}
