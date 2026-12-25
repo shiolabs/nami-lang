@@ -25,19 +25,25 @@ struct Editor<'a> {
     imports: Vec<Import>,
     changes: Vec<Change>,
     kind: String,
+    title: String,
 }
 
 /// `text` as the value `want`, in nami's keys (as [`from_str`] gives them).
 pub fn put(text: &str, want: &Value) -> Result<String, Mistake> {
     let f = file(text)?;
-    let Value::Mapping(want) = want else { return Err(mistake(1, "a file is settings")) };
+    let mut want = want.clone();
+    normal(&mut want);
+    if let Value::Mapping(m) = &mut want {
+        inner_words(m, true);
+    }
+    let Value::Mapping(want) = &want else { return Err(mistake(1, "a file is settings")) };
     let lines: Vec<&str> = text.lines().collect();
     let mut comments = vec![""; lines.len()];
     for (i, end) in tokens(text)?.windows(2).filter(|w| w[1].token == Token::End && w[0].token != Token::End).map(|w| (w[0].end - 1, w[0].to)) {
         comments[i] = lines[i].get(end..).filter(|c| c.trim_start().starts_with("//")).unwrap_or("");
     }
     let step = lines.iter().map(|l| &l[..l.len() - l.trim_start().len()]).find(|p| !p.is_empty()).unwrap_or("\t").to_string();
-    let mut e = Editor { lines, comments, step, imports: f.imports, changes: Vec::new(), kind: f.sections.first().map(|s| s.kind.clone()).unwrap_or_default() };
+    let mut e = Editor { lines, comments, step, imports: f.imports, changes: Vec::new(), kind: f.sections.first().map(|s| s.kind.clone()).unwrap_or_default(), title: f.sections.first().map(|s| s.title.clone()).unwrap_or_default() };
     if f.sections.iter().all(|s| s.kind == "test") {
         e.tests(&f.sections, want)?;
     } else {
@@ -57,23 +63,29 @@ pub fn places(text: &str) -> Result<Vec<(Vec<String>, usize, usize)>, Mistake> {
         for r in of {
             let k = super::text(&r.name).unwrap_or_default();
             let mut at = at.to_vec();
-            at.push(if path.is_empty() && !kind.is_empty() { yaml_key(k).to_string() } else { k.to_string() });
+            at.push(match path {
+                [] if !kind.is_empty() => yaml_key(k).to_string(),
+                ["services", _] | ["services", _, "macos"] if k == "environment" => "env".to_string(),
+                ["users", _] if k == "exclude" => "without".to_string(),
+                _ => k.to_string(),
+            });
             out.push((at.clone(), r.line, r.end));
             let inner: Vec<&str> = path.iter().copied().chain([k]).collect();
             match r.values.first() {
-                Some(Node::Rows(of)) if is_set(path, k) => {
+                Some(Node::Rows(of)) if holds_set(path, k) => {
                     for m in of {
                         let n = super::text(&m.name).unwrap_or_default();
                         let mut at = at.clone();
                         at.push(format!("- {n}"));
                         out.push((at.clone(), m.line, m.end));
                         if let Some(Node::Rows(of)) = m.values.first() {
-                            rows("", &["-"], &at, of, out);
+                            let its: Vec<&str> = inner.iter().copied().chain([n]).collect();
+                            rows("", &its, &at, of, out);
                         }
                     }
                 }
                 // (One alone, on its set's line: `packages firefox`.)
-                Some(v) if is_set(path, k) && super::text(v).is_some() => {
+                Some(v) if holds_set(path, k) && super::text(v).is_some() => {
                     let mut at = at.clone();
                     at.push(format!("- {}", super::text(v).unwrap_or_default()));
                     out.push((at, r.line, r.end));
@@ -153,12 +165,17 @@ impl Editor<'_> {
             want.shift_remove("runtime-deps");
         }
         let key = titled(&s.kind, |k| want.contains_key(yaml_key(k)));
-        if key.is_some_and(|k| !want.contains_key(k)) {
-            return Err(hinted(s.line, format!("a {} always has a name", s.kind), "Give it another instead."));
+        if key.is_some_and(|k| !want.contains_key(k)) && !s.title.is_empty() {
+            if !NAMELESS.contains(&&*s.kind) {
+                return Err(hinted(s.line, format!("a {} always has a name", s.kind), "Give it another instead."));
+            }
+            let l = self.lines[s.line - 1];
+            self.change(s.line, s.line, vec![format!("{}{}", &l[..s.title_at.0], l[s.title_at.1..].trim_start())]);
         }
         if let Some(Value::String(title)) = key.and_then(|k| want.shift_remove(k)).filter(|t| *t != s.title) {
             let l = self.lines[s.line - 1];
-            let l = format!("{}{}{}", &l[..s.title_at.0], name(&title), &l[s.title_at.1..]);
+            // (Without one, that's where its `{` is.)
+            let l = if s.title.is_empty() { format!("{}{} {}", &l[..s.title_at.0], name(&title), &l[s.title_at.0..]) } else { format!("{}{}{}", &l[..s.title_at.0], name(&title), &l[s.title_at.1..]) };
             if s.line == s.end {
                 return self.one_line(s, rows, &want, &l);
             }
@@ -225,8 +242,8 @@ impl Editor<'_> {
             let inner: Vec<&str> = path.iter().copied().chain([k]).collect();
             let many = r.end > r.line;
             match (node, want) {
-                (Node::Rows(rows), Value::Sequence(want)) if many && is_set(path, k) => self.set(path, rows, want, r)?,
-                (Node::Rows(rows), Value::Mapping(want)) if many && !want.is_empty() && !is_set(path, k) => self.rows(kind, &inner, rows, want, r.line, r.end)?,
+                (Node::Rows(rows), Value::Sequence(want)) if many && holds_set(path, k) => self.set(&inner, rows, want, r)?,
+                (Node::Rows(rows), Value::Mapping(want)) if many && !want.is_empty() && !holds_set(path, k) => self.rows(kind, &inner, rows, want, r.line, r.end)?,
                 (Node::List(items), Value::Sequence(want)) if many && !want.is_empty() => self.list(items, want, r)?,
                 _ => {
                     let mut with = self.setting(kind, path, k, want, &self.indent(r.line), Some(r))?;
@@ -260,8 +277,8 @@ impl Editor<'_> {
 
     /// A set's lines: what's in it stays where it is, what's new goes last.
     fn set(&mut self, path: &[&str], rows: &[Row], want: &[Value], of: &Row) -> Result<(), Mistake> {
-        let had: Vec<Value> = rows.iter().map(member).collect::<Result<_, _>>()?;
-        let word = in_list(path, super::text(&of.name).unwrap_or_default());
+        let had: Vec<Value> = rows.iter().map(|r| member(path, r)).collect::<Result<_, _>>()?;
+        let word = in_list(path);
         let (pairs, new) = matched(&had, want);
         let pad = rows.first().map(|r| self.indent(r.line)).unwrap_or_else(|| self.indent(of.line) + &self.step);
         for (r, to) in rows.iter().zip(pairs) {
@@ -274,22 +291,24 @@ impl Editor<'_> {
             }
             // Its own settings, line by line, when that's what changed; its name alone, when it's that.
             if let (Some(Node::Rows(inner)), Some((k, Value::Mapping(m)))) = (r.values.first(), one(to)) {
-                if r.end > r.line && !m.is_empty() {
+                let alone = |n: &str| alone(&self.kind, &self.title, word, n).is_some();
+                if r.end > r.line && !m.is_empty() && alone(k) == alone(text(&r.name).unwrap_or_default()) {
                     if k != text(&r.name).unwrap_or_default() {
                         let l = self.lines[r.line - 1];
                         self.change(r.line, r.line, vec![format!("{pad}{}{}", name(&self.here(word, k)), &l[r.name_to..])]);
                     }
-                    self.rows("", &["packages", "- "], inner, m, r.line, r.end)?;
+                    let its: Vec<&str> = path.iter().copied().chain([k]).collect();
+                    self.rows("", &its, inner, m, r.line, r.end)?;
                     continue;
                 }
             }
-            let mut with = self.member(word, to, &pad)?;
+            let mut with = self.member(path, to, &pad)?;
             with[0].push_str(self.comments[r.end - 1]);
             self.change(r.line, r.end, with);
         }
         let mut with = Vec::new();
         for v in new {
-            with.extend(self.member(word, v, &pad)?);
+            with.extend(self.member(path, v, &pad)?);
         }
         if !with.is_empty() {
             self.changes.push(Change { from: of.end - 1, to: of.end - 1, with });
@@ -392,6 +411,9 @@ impl Editor<'_> {
             // (Its own, said there, come from nowhere else.)
             let files: Vec<Value> = want.get("services").and_then(Value::as_sequence).into_iter().flatten().filter(|v| v.as_str().or_else(|| one(v).map(|(k, _)| k)).is_some_and(|n| n.contains('/') && n.ends_with(".nami") || n.starts_with("nami:"))).cloned().collect();
             add("services", &files.into());
+            for m in want.get("services").and_then(Value::as_sequence).into_iter().flatten().filter_map(|v| one(v)?.1.as_mapping()) {
+                m.get("packages").into_iter().for_each(|v| add("packages", v));
+            }
         }
         for f in want.get("files").and_then(Value::as_mapping).into_iter().flatten().filter_map(|(_, f)| f.as_mapping()) {
             FILE_SETS.iter().filter_map(|k| f.get(*k)).filter(|v| v.is_sequence()).for_each(|v| add("tools", v));
@@ -403,8 +425,8 @@ impl Editor<'_> {
     /// that's free. (What the file writes with its source in front already stays so.)
     fn needed(&mut self, direct: &std::collections::HashSet<String>, want: &Mapping) {
         let named = self.named(want);
-        let kind = self.kind.clone();
-        let is = |i: &Import, n: &(String, String, String)| i.address == n.0 || in_yaml(&kind, &n.2, &i.address) == n.1;
+        let (kind, title) = (self.kind.clone(), self.title.clone());
+        let is = |i: &Import, n: &(String, String, String)| i.address == n.0 || in_yaml(&kind, &title, &n.2, &i.address) == n.1;
         let mut taken: std::collections::HashSet<String> = self.imports.iter().filter(|i| named.iter().any(|n| is(i, n))).map(|i| i.here.clone()).collect();
         let mut new: Vec<(String, Vec<String>)> = Vec::new();
         for n in named {
@@ -454,8 +476,10 @@ impl Editor<'_> {
         if lines.is_empty() {
             return;
         }
-        let at = old.iter().map(|i| i.all.1).max().unwrap_or(0);
-        if at == 0 && self.lines.first().is_some_and(|l| !l.trim().is_empty()) {
+        // (Below what the file says of itself at its top.)
+        let said = self.lines.iter().take_while(|l| l.trim_start().starts_with("//")).count();
+        let at = old.iter().map(|i| i.all.1).max().unwrap_or(said);
+        if old.is_empty() && self.lines.get(at).is_some_and(|l| !l.trim().is_empty()) {
             lines.push(String::new());
         }
         self.changes.push(Change { from: at, to: at, with: lines });
@@ -464,7 +488,7 @@ impl Editor<'_> {
     /// Imports nothing uses any more go, as an unused one is a mistake.
     fn unused(&mut self, want: &Mapping) {
         let named = self.named(want);
-        let listed = |i: &Import| named.iter().any(|n| i.address == n.0 || in_yaml(&self.kind, &n.2, &i.address) == n.1);
+        let listed = |i: &Import| named.iter().any(|n| i.address == n.0 || in_yaml(&self.kind, &self.title, &n.2, &i.address) == n.1);
         let gone: Vec<Import> = self.imports.iter().filter(|i| i.line > 0 && !listed(i)).cloned().collect();
         let mut whole = std::collections::BTreeSet::new();
         for i in &gone {
@@ -485,7 +509,7 @@ impl Editor<'_> {
             return value.to_string();
         }
         let address = address_of(&self.kind, word, value);
-        self.imports.iter().find(|i| i.address == address || in_yaml(&self.kind, word, &i.address) == value).map_or(value, |i| &i.here).to_string()
+        self.imports.iter().find(|i| i.address == address || in_yaml(&self.kind, &self.title, word, &i.address) == value).map_or(value, |i| &i.here).to_string()
     }
 
     // ---------- writing what's new ----------
@@ -499,21 +523,22 @@ impl Editor<'_> {
             lines[0] = format!("{head} {} {}", name(what), lines[0]);
             return Ok(lines);
         }
+        let inside: Vec<&str> = path.iter().copied().chain([k]).collect();
         let lines = match v {
-            Value::Sequence(l) if is_set(path, k) || path.is_empty() && !kind.is_empty() && k == "desktop" => match l.as_slice() {
-                [Value::String(x)] if k != "ssh-key" && was.is_none_or(|r| !matches!(r.values.first(), Some(Node::Rows(_)))) => vec![name(&self.here(in_list(path, k), x))],
+            Value::Sequence(l) if holds_set(path, k) || path.is_empty() && !kind.is_empty() && k == "desktop" => match l.as_slice() {
+                [Value::String(x)] if k != "ssh-key" && alone(&self.kind, &self.title, in_list(&inside), x).is_none() && was.is_none_or(|r| !matches!(r.values.first(), Some(Node::Rows(_)))) => vec![name(&self.here(in_list(&inside), x))],
                 l => {
                     let inner = format!("{pad}{}", self.step);
                     let mut out = vec!["{".to_string()];
                     for x in l {
-                        out.extend(self.member(in_list(path, k), x, &inner)?);
+                        out.extend(self.member(&inside, x, &inner)?);
                     }
                     out.push(format!("{pad}}}"));
                     out
                 }
             },
             // Text, whatever it looks like.
-            Value::Number(_) | Value::Bool(_) if matches!(path, ["environment" | "aliases" | "exports"]) => vec![quote(&scalar_text(v).unwrap_or_default())],
+            Value::Number(_) | Value::Bool(_) if matches!(path, ["environment" | "aliases" | "exports"] | ["services", _, "environment"]) => vec![quote(&scalar_text(v).unwrap_or_default())],
             Value::Mapping(m) if kind == "package" && path.is_empty() && k == "source" && one(v).is_some_and(|(k, _)| k == "url" || k == "path") => {
                 let s = m.values().next().and_then(Value::as_str).unwrap_or_default();
                 let again = if s.starts_with("./") || s.starts_with("../") { "path" } else { "url" };
@@ -522,16 +547,7 @@ impl Editor<'_> {
             Value::String(s) if path.is_empty() && !kind.is_empty() && (PICKS.contains(&k) || k == "extends") => vec![name(&self.here(k, s))],
             // nami's own words take plain ones: `timezone Europe/Copenhagen`.
             Value::String(s) if path.is_empty() && !kind.is_empty() && bare(s) && (k == "version" || plain(s).is_string()) => vec![s.clone()],
-            Value::Mapping(m) if !m.is_empty() => {
-                let inner: Vec<&str> = match path {
-                    [] if !kind.is_empty() => vec![k],
-                    ["files"] => vec!["files", k],
-                    ["users"] => vec!["users", k],
-                    ["tasks"] => vec!["tasks", k],
-                    _ => vec!["-"],
-                };
-                self.block(m, &inner, pad)?
-            }
+            Value::Mapping(m) if !m.is_empty() => self.block(m, &inside, pad)?,
             v => self.value(v, pad)?,
         };
         let mut lines = lines;
@@ -541,12 +557,31 @@ impl Editor<'_> {
     }
 
     /// One line of a set, or its lines when it has a setup of its own.
-    fn member(&self, word: &str, v: &Value, pad: &str) -> Result<Vec<String>, Mistake> {
+    fn member(&self, path: &[&str], v: &Value, pad: &str) -> Result<Vec<String>, Mistake> {
+        let word = in_list(path);
+        // (Without the setup nami has for it, which is said in its block.)
+        let alone = |n: &str| alone(&self.kind, &self.title, word, n).is_some();
+        if let Some(n) = v.as_str().or_else(|| one(v).map(|(k, _)| k)).filter(|n| alone(n)) {
+            let inner = format!("{pad}{}", self.step);
+            let mut lines = vec![format!("{pad}{} {{", name(&self.here(word, n))), format!("{inner}exclude setup")];
+            match one(v).map(|(_, v)| v) {
+                Some(Value::Mapping(m)) if !m.is_empty() => {
+                    let block = self.block(m, &path.iter().copied().chain([n]).collect::<Vec<_>>(), pad)?;
+                    lines.extend(block.into_iter().skip(1));
+                    return Ok(lines);
+                }
+                Some(v) if !v.is_mapping() && !v.is_null() => lines.extend(self.setting("", &["-"], "version", v, &inner, None)?),
+                _ => {}
+            }
+            lines.push(format!("{pad}}}"));
+            return Ok(lines);
+        }
         if let Some(s) = scalar_text(v) {
             return Ok(vec![format!("{pad}{}", name(&self.here(word, &s)))]);
         }
         let (k, v) = one(v).ok_or_else(|| mistake(1, "a set has names, each with one version or setup"))?;
         let mut lines = match v {
+            Value::Mapping(m) if !m.is_empty() => self.block(m, &path.iter().copied().chain([k]).collect::<Vec<_>>(), pad)?,
             Value::Mapping(_) | Value::Sequence(_) | Value::Tagged(_) => self.value(v, pad)?,
             v => {
                 let s = scalar_text(v).unwrap_or_default();
@@ -613,20 +648,18 @@ impl Editor<'_> {
 }
 
 /// The word for the packages in `k` at `path`: `tools`, for those a file is made with.
-fn in_list<'a>(path: &[&str], k: &'a str) -> &'a str {
+/// The word whose imports the set at `path` has.
+fn in_list<'a>(path: &[&'a str]) -> &'a str {
     match path {
-        [] => k,
-        ["files", _] => "tools",
+        [k] => k,
+        ["files", _, "tools" | "packages"] => "tools",
+        ["services", _, "packages"] => "packages",
         _ => "",
     }
 }
 
 fn is_ready_made(package: &Mapping) -> bool {
     package.get("deps").and_then(Value::as_sequence).is_some_and(|d| d.iter().any(|d| d == READY))
-}
-
-fn is_set(path: &[&str], k: &str) -> bool {
-    path.is_empty() && (SETS.contains(&k) || AGENT_SETS.contains(&k)) || matches!(path, ["tasks", _]) && k == "depends" || matches!(path, ["files", _]) && FILE_SETS.contains(&k) || matches!(path, ["users", _]) && (USER_SETS.contains(&k) || k == "ssh-key")
 }
 
 /// `name: value`, a map with one key.
