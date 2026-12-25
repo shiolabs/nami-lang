@@ -1,10 +1,13 @@
-//! nami's language: `system laptop { packages { firefox } }`. A file
-//! becomes the [`Value`] the same thing in YAML would.
+//! nami's language: `system laptop { packages { firefox } }`. A file in it
+//! becomes the same [`Value`] its YAML would, so everything after reading is the same for both.
 //! What each word is: README.md.
 //!
 //! One rule: a line is a name, with a value or a block after it when it takes one. Whether a
 //! block is a set (`packages`) or settings is the word's to say, never a guess from what's in it.
 //! An import becomes the address nami reads that package by today.
+
+mod edit;
+pub use edit::put;
 
 use serde_yaml::value::{Tag, TaggedValue};
 use serde_yaml::{Mapping, Value};
@@ -27,9 +30,21 @@ impl std::fmt::Display for Mistake {
 
 impl std::error::Error for Mistake {}
 
+/// A plain value as text: what a name, a number or a yes/no is written as.
+fn scalar_text(v: &Value) -> Option<String> {
+    match v {
+        Value::String(s) => Some(s.clone()),
+        Value::Number(n) => Some(n.to_string()),
+        Value::Bool(b) => Some(b.to_string()),
+        Value::Tagged(t) => scalar_text(&t.value),
+        _ => None,
+    }
+}
+
 const KINDS: [&str; 4] = ["system", "user", "package", "test"];
-/// Words whose block is a set of names. (`tools` is one under a file, [`set`].)
+/// Words whose block is a set of names. ([`FILE_SETS`] are too, under a file.)
 const SETS: [&str; 9] = ["packages", "exclude", "services", "requires", "setuid", "patches", "cargo-flags", "cmake-flags", "go-flags"];
+const FILE_SETS: [&str; 2] = ["tools", "packages"];
 /// Words with another name in YAML.
 const YAML: [(&str, &str); 5] = [("exclude", "without"), ("environment", "env"), ("requires", "deps"), ("authentication", "login"), ("build-environment", "build-env")];
 /// YAML's names, for whoever writes one here.
@@ -56,6 +71,16 @@ enum Token {
     Eof,
 }
 
+/// A token, the lines it's on, and where in the first it starts and in the last it ends.
+#[derive(Debug, Clone)]
+struct At {
+    token: Token,
+    line: usize,
+    end: usize,
+    from: usize,
+    to: usize,
+}
+
 fn mistake(line: usize, message: impl Into<String>) -> Mistake {
     Mistake { line, column: 1, message: message.into(), hint: None }
 }
@@ -64,7 +89,7 @@ fn hinted(line: usize, message: impl Into<String>, hint: impl Into<String>) -> M
     Mistake { hint: Some(hint.into()), ..mistake(line, message) }
 }
 
-fn tokens(src: &str) -> Result<Vec<(Token, usize)>, Mistake> {
+fn tokens(src: &str) -> Result<Vec<At>, Mistake> {
     let rows: Vec<&str> = src.split('\n').collect();
     let mut out = Vec::new();
     let mut at = 0;
@@ -73,15 +98,16 @@ fn tokens(src: &str) -> Result<Vec<(Token, usize)>, Mistake> {
         at += 1;
         let mut rest = row.trim_start();
         while !rest.is_empty() && !rest.starts_with("//") {
+            let from = row.len() - rest.len();
             let c = rest.chars().next().unwrap_or_default();
             match c {
                 '{' | '}' | '[' | ']' => {
-                    out.push((Token::Mark(c), line));
+                    out.push(At { token: Token::Mark(c), line, end: line, from, to: from + 1 });
                     rest = &rest[1..];
                 }
                 '"' => {
                     let (text, used) = quoted(rest, line)?;
-                    out.push((Token::Text(text), line));
+                    out.push(At { token: Token::Text(text), line, end: line, from, to: from + used });
                     rest = &rest[used..];
                 }
                 // Text of several lines, up to a backtick on a line of its own, indented as that is.
@@ -98,25 +124,25 @@ fn tokens(src: &str) -> Result<Vec<(Token, usize)>, Mistake> {
                         }
                         text.push('\n');
                     }
-                    out.push((Token::Text(text), line));
+                    out.push(At { token: Token::Text(text), line, end: end + 1, from, to: pad.len() + 1 });
                     (at, rest) = (end + 1, "");
                 }
                 '`' => {
                     let end = rest[1..].find('`').ok_or_else(|| hinted(line, "this ` is never closed on its line", "Text of several lines starts after a ` that ends its line."))?;
-                    out.push((Token::Text(rest[1..=end].to_string()), line));
+                    out.push(At { token: Token::Text(rest[1..=end].to_string()), line, end: line, from, to: from + end + 2 });
                     rest = &rest[end + 2..];
                 }
                 _ => {
                     let end = rest.find(|c: char| c.is_whitespace() || "{}[]\"`".contains(c)).unwrap_or(rest.len());
-                    out.push((Token::Word(rest[..end].to_string()), line));
+                    out.push(At { token: Token::Word(rest[..end].to_string()), line, end: line, from, to: from + end });
                     rest = &rest[end..];
                 }
             }
             rest = rest.trim_start();
         }
-        out.push((Token::End, line));
+        out.push(At { token: Token::End, line, end: line, from: row.len(), to: row.len() });
     }
-    out.push((Token::Eof, rows.len()));
+    out.push(At { token: Token::Eof, line: rows.len(), end: rows.len(), from: 0, to: 0 });
     Ok(out)
 }
 
@@ -152,7 +178,7 @@ enum Node {
     Text(String),
     Tagged(String, String),
     Rows(Vec<Row>),
-    List(Vec<Node>),
+    List(Vec<Item>),
 }
 
 #[derive(Debug, Clone)]
@@ -160,21 +186,39 @@ struct Row {
     name: Node,
     values: Vec<Node>,
     line: usize,
+    /// The line it ends on, and where in its first line its name ends and its value starts.
+    end: usize,
+    name_to: usize,
+    value_from: usize,
+}
+
+#[derive(Debug, Clone)]
+struct Item {
+    node: Node,
+    line: usize,
+    end: usize,
 }
 
 struct Reader {
-    tokens: Vec<(Token, usize)>,
+    tokens: Vec<At>,
     at: usize,
 }
 
 impl Reader {
+    fn here(&self) -> &At {
+        &self.tokens[self.at.min(self.tokens.len() - 1)]
+    }
+    /// The line what was read last ends on.
+    fn ended(&self) -> usize {
+        self.tokens[self.at.saturating_sub(1).min(self.tokens.len() - 1)].end
+    }
     fn peek(&self) -> &Token {
-        &self.tokens[self.at.min(self.tokens.len() - 1)].0
+        &self.here().token
     }
     fn next(&mut self) -> (Token, usize) {
-        let t = self.tokens[self.at.min(self.tokens.len() - 1)].clone();
+        let t = self.here().clone();
         self.at += 1;
-        t
+        (t.token, t.line)
     }
     fn skip(&mut self) {
         while *self.peek() == Token::End {
@@ -202,6 +246,7 @@ impl Reader {
         let mut out = Vec::new();
         loop {
             self.skip();
+            let name_to = self.here().to;
             let (t, line) = self.next();
             let name = match t {
                 Token::Mark('}') => return Ok(out),
@@ -212,6 +257,7 @@ impl Reader {
                 Token::End => continue,
             };
             let mut values = Vec::new();
+            let value_from = self.here().from;
             while !matches!(self.peek(), Token::End | Token::Eof | Token::Mark('}')) {
                 values.push(self.value()?);
                 if values.len() > 2 || matches!(values.last(), Some(Node::Rows(_))) {
@@ -221,10 +267,11 @@ impl Reader {
             if values.len() > 2 || !matches!(self.peek(), Token::End | Token::Eof | Token::Mark('}')) {
                 return Err(hinted(line, "one thing to a line", "Several names go in { }, one to a line."));
             }
-            out.push(Row { name, values, line });
+            let end = self.ended();
+            out.push(Row { name, values, line, end, name_to, value_from });
         }
     }
-    fn list(&mut self, opened: usize) -> Result<Vec<Node>, Mistake> {
+    fn list(&mut self, opened: usize) -> Result<Vec<Item>, Mistake> {
         let mut out = Vec::new();
         loop {
             self.skip();
@@ -234,20 +281,18 @@ impl Reader {
                     return Ok(out);
                 }
                 Token::Eof => return Err(mistake(opened, "this [ is never closed")),
-                _ => out.push(self.value()?),
+                _ => {
+                    let line = self.here().line;
+                    let node = self.value()?;
+                    out.push(Item { node, line, end: self.ended() });
+                }
             }
         }
     }
 }
 
-/// What the file imports: the name it has here, the address nami reads it by, and its line.
-struct Import {
-    here: String,
-    address: String,
-    line: usize,
-}
-
-fn import(r: &mut Reader, line: usize) -> Result<Vec<Import>, Mistake> {
+/// The names an import brings: as it has them here, their addresses, and their lines.
+fn import(r: &mut Reader, line: usize) -> Result<Vec<(String, String, usize)>, Mistake> {
     let Token::Word(source) = r.next().0 else { return Err(mistake(line, "from needs a folder or an address")) };
     let address = |name: &str| match source.split_once('/').or(Some((source.as_str(), ""))) {
         _ if source == "." || source == ".." || source.starts_with("./") || source.starts_with("../") => Some(format!("{}/{name}", source.trim_end_matches('/'))),
@@ -280,7 +325,7 @@ fn import(r: &mut Reader, line: usize) -> Result<Vec<Import>, Mistake> {
             let Token::Word(w) = r.next().0 else { return Err(mistake(at, format!("{name} as what?"))) };
             here = w;
         }
-        out.push(Import { here, address: address(&name).unwrap_or_default(), line: at });
+        out.push((here, address(&name).unwrap_or_default(), at));
         if !many {
             return Ok(out);
         }
@@ -311,7 +356,7 @@ fn data(n: &Node) -> Result<Value, Mistake> {
         Node::Word(w) => plain(w),
         Node::Text(s) => Value::String(s.clone()),
         Node::Tagged(t, s) => Value::Tagged(Box::new(TaggedValue { tag: Tag::new(t.clone()), value: Value::String(s.clone()) })),
-        Node::List(l) => Value::Sequence(l.iter().map(data).collect::<Result<_, _>>()?),
+        Node::List(l) => Value::Sequence(l.iter().map(|i| data(&i.node)).collect::<Result<_, _>>()?),
         Node::Rows(rows) => settings(rows, &|_, n, _| data(n))?,
     })
 }
@@ -348,7 +393,7 @@ fn settings(rows: &[Row], read: Reads) -> Result<Value, Mistake> {
 fn set(word: &str, n: &Node, line: usize) -> Result<Value, Mistake> {
     let rows = match n {
         Node::Rows(rows) => rows.clone(),
-        Node::Word(_) | Node::Text(_) => vec![Row { name: n.clone(), values: Vec::new(), line }],
+        Node::Word(_) | Node::Text(_) => vec![Row { name: n.clone(), values: Vec::new(), line, end: line, name_to: 0, value_from: 0 }],
         _ => return Err(hinted(line, format!("{word} takes names"), format!("{word} {{ ... }}, one to a line."))),
     };
     let mut out = Vec::new();
@@ -362,15 +407,21 @@ fn set(word: &str, n: &Node, line: usize) -> Result<Value, Mistake> {
         if matches!(r.name, Node::Word(_)) && !had.insert(name.to_string()) {
             return Err(hinted(r.line, format!("{name} is in {word} twice"), "Keep one."));
         }
-        out.push(match r.values.as_slice() {
-            [] => name.into(),
-            // A version is what's written: 3.10 is no 3.1.
-            [Node::Word(v)] => Value::Mapping([(name.into(), Value::from(v.as_str()))].into_iter().collect()),
-            [v] => Value::Mapping([(name.into(), data(v)?)].into_iter().collect()),
-            _ => return Err(mistake(r.line, "one thing to a line")),
-        });
+        out.push(member(r)?);
     }
     Ok(Value::Sequence(out))
+}
+
+/// One line of a set.
+fn member(r: &Row) -> Result<Value, Mistake> {
+    let name = text(&r.name).unwrap_or_default();
+    Ok(match r.values.as_slice() {
+        [] => name.into(),
+        // A version is what's written: 3.10 is no 3.1.
+        [Node::Word(v)] => Value::Mapping([(name.into(), Value::from(v.as_str()))].into_iter().collect()),
+        [v] => Value::Mapping([(name.into(), data(v)?)].into_iter().collect()),
+        _ => return Err(mistake(r.line, "one thing to a line")),
+    })
 }
 
 fn word(kind: &str, name: &str, n: &Node, line: usize) -> Result<Value, Mistake> {
@@ -386,40 +437,66 @@ fn word(kind: &str, name: &str, n: &Node, line: usize) -> Result<Value, Mistake>
             let key = if s.starts_with("./") || s.starts_with("../") { "path" } else { "url" };
             Ok(Value::Mapping([(key.into(), Value::from(s.as_str()))].into_iter().collect()))
         }
-        // Each variable is text, whatever it looks like.
-        ("environment" | "aliases", Node::Rows(rows)) => settings(rows, &|k, n, l| match n {
-            Node::Text(_) | Node::Tagged(..) => data(n),
-            _ => Err(hinted(l, format!("{k} needs text"), format!("Put it in quotes: {k} \"{}\"", text(n).unwrap_or("...")))),
-        }),
-        ("files", Node::Rows(rows)) => settings(rows, &|_, n, _| match n {
-            Node::Rows(of) => settings(of, &|k, n, l| match (k, n) {
-                ("tools" | "packages", _) => set(k, n, l),
-                // (An octal number, never the number 755.)
-                ("mode", Node::Word(m)) => Ok(m.as_str().into()),
-                _ => data(n),
-            }),
-            _ => data(n),
-        }),
+        ("environment" | "aliases" | "files", Node::Rows(rows)) => settings(rows, &|k, n, l| under(&[name], k, n, l)),
         _ => data(n),
     }
 }
 
-/// The file as the value its YAML would be.
-pub fn from_str(src: &str) -> Result<Value, Mistake> {
+/// The value of `k` in the block at `path`: another program's settings, but for what nami knows.
+fn under(path: &[&str], k: &str, n: &Node, line: usize) -> Result<Value, Mistake> {
+    match (path, n) {
+        // Each variable is text, whatever it looks like.
+        (["environment" | "aliases"], Node::Text(_) | Node::Tagged(..)) => data(n),
+        (["environment" | "aliases"], _) => Err(hinted(line, format!("{k} needs text"), format!("Put it in quotes: {k} \"{}\"", text(n).unwrap_or("...")))),
+        (["files"], Node::Rows(rows)) => settings(rows, &|o, n, l| under(&["files", k], o, n, l)),
+        (["files", _], _) if FILE_SETS.contains(&k) => set(k, n, line),
+        // (An octal number, never the number 755.)
+        (["files", _], Node::Word(m)) if k == "mode" => Ok(m.as_str().into()),
+        _ => data(n),
+    }
+}
+
+/// A block of the file: `system laptop { ... }`, or a test and what it says.
+struct Section {
+    kind: String,
+    title: String,
+    body: Node,
+    line: usize,
+    end: usize,
+    /// Where its title is on its line.
+    title_at: (usize, usize),
+}
+
+struct Import {
+    /// The name it has here, and the address nami reads it by.
+    here: String,
+    address: String,
+    /// Its own line, and the lines of the whole `from ... import ...`.
+    line: usize,
+    all: (usize, usize),
+}
+
+struct File {
+    imports: Vec<Import>,
+    sections: Vec<Section>,
+}
+
+fn file(src: &str) -> Result<File, Mistake> {
     let mut r = Reader { tokens: tokens(src)?, at: 0 };
-    let mut imports: Vec<Import> = Vec::new();
-    let mut out: Option<(String, Mapping)> = None;
+    let mut out = File { imports: Vec::new(), sections: Vec::new() };
     loop {
         r.skip();
         let (t, line) = r.next();
         let kind = match t {
-            Token::Eof => break,
+            Token::Eof => return Ok(out),
             Token::Word(w) if w == "from" => {
-                for i in import(&mut r, line)? {
-                    if imports.iter().any(|o| o.here == i.here) {
-                        return Err(hinted(i.line, format!("{} is imported twice", i.here), "Give one another name: import ... as ..."));
+                let these = import(&mut r, line)?;
+                let end = r.ended();
+                for (here, address, at) in these {
+                    if out.imports.iter().any(|o| o.here == here) {
+                        return Err(hinted(at, format!("{here} is imported twice"), "Give one another name: import ... as ..."));
                     }
-                    imports.push(i);
+                    out.imports.push(Import { here, address, line: at, all: (line, end) });
                 }
                 continue;
             }
@@ -427,52 +504,75 @@ pub fn from_str(src: &str) -> Result<Value, Mistake> {
             Token::Word(w) => return Err(hinted(line, format!("{w}: a file has blocks named system, user, package or test"), "Each starts as `package hello {`.")),
             _ => return Err(mistake(line, "a block starts with system, user, package or test")),
         };
+        let title_at = (r.here().from, r.here().to);
         let title = match r.next().0 {
             Token::Word(s) | Token::Text(s) => s,
             _ => return Err(mistake(line, format!("{kind} needs a name"))),
         };
         // (nami reads one computer, person or package from a file; the checks have a file of their own.)
-        if let Some((k, _)) = out.as_ref().filter(|(k, _)| *k != kind || kind != "test") {
-            return Err(hinted(line, format!("this file has a {k} already"), format!("Put this {kind} in a file of its own.")));
+        if let Some(first) = out.sections.first().filter(|s| s.kind != kind || kind != "test") {
+            return Err(hinted(line, format!("this file has a {} already", first.kind), format!("Put this {kind} in a file of its own.")));
         }
-        let to = &mut out.get_or_insert_with(|| (kind.clone(), Mapping::new())).1;
-        if kind == "test" {
-            if to.contains_key(title.as_str()) {
-                return Err(mistake(line, format!("there's a test {title:?} already")));
-            }
-            let check = match r.value()? {
-                Node::Text(expect) => Value::Mapping([("run".into(), Value::from(title.as_str())), ("expect".into(), expect.into())].into_iter().collect()),
-                Node::Rows(rows) => {
-                    let Value::Mapping(m) = settings(&rows, &|_, n, _| data(n))? else { unreachable!() };
-                    m.into_iter().map(|(k, v)| (if k == "command" { "run".into() } else { k }, v)).collect::<Mapping>().into()
-                }
-                _ => return Err(mistake(line, "a test is a command and the text it has to say")),
-            };
-            to.insert(title.into(), check);
+        if out.sections.iter().any(|s| s.title == title) {
+            return Err(mistake(line, format!("there's a test {title:?} already")));
+        }
+        let body = r.value()?;
+        if kind != "test" && !matches!(body, Node::Rows(_)) {
+            return Err(mistake(line, format!("{kind} {title} needs a {{ on its line")));
+        }
+        out.sections.push(Section { kind, title, body, line, end: r.ended(), title_at });
+    }
+}
+
+/// The file as the value its YAML would be.
+pub fn from_str(src: &str) -> Result<Value, Mistake> {
+    let f = file(src)?;
+    let mut out = Mapping::new();
+    for s in &f.sections {
+        if s.kind == "test" {
+            out.insert(s.title.as_str().into(), a_test(s)?);
             continue;
         }
-        let Node::Rows(rows) = r.value()? else { return Err(mistake(line, format!("{kind} {title} needs a {{ on its line"))) };
-        for row in &rows {
-            if let ("test" | "provides", 2) = (text(&row.name).unwrap_or_default(), row.values.len()) {
-                return Err(hinted(row.line, format!("nami doesn't read {} in a {kind} yet", text(&row.name).unwrap_or_default()), "Tests go in a checks.nami next to it."));
-            }
+        let Node::Rows(rows) = &s.body else { continue };
+        if let Some(row) = rows.iter().find(|r| matches!(text(&r.name), Some("test" | "provides")) && r.values.len() == 2) {
+            return Err(hinted(row.line, format!("nami doesn't read {} in a {} yet", text(&row.name).unwrap_or_default(), s.kind), "Tests go in a checks.nami next to it."));
         }
-        let Value::Mapping(body) = settings(&rows, &|name, n, line| word(&kind, name, n, line))? else { unreachable!() };
-        // Its title: the computer's name, or a built package's. (One that only sets things up has its folder's.)
-        if kind == "system" {
-            to.insert("hostname".into(), title.into());
-        } else if kind == "package" && ["source", "install", "build", "patches", "version", "requires"].iter().any(|k| body.contains_key(*k)) {
-            to.insert("name".into(), title.into());
+        let Value::Mapping(body) = settings(rows, &|name, n, line| word(&s.kind, name, n, line))? else { continue };
+        if let Some(key) = titled(&s.kind, |k| body.contains_key(k)) {
+            out.insert(key.into(), s.title.as_str().into());
         }
         for (k, v) in body {
-            let k = k.as_str().unwrap_or_default().to_string();
-            to.insert(YAML.iter().find(|(here, _)| *here == k).map_or(k.as_str(), |(_, y)| y).into(), v);
+            out.insert(yaml_key(k.as_str().unwrap_or_default()).into(), v);
         }
-        one_list(to);
+        one_list(&mut out);
     }
-    let (_, mut body) = out.unwrap_or_default();
-    bring(&mut body, &imports)?;
-    Ok(Value::Mapping(body))
+    bring(&mut out, &f.imports)?;
+    Ok(Value::Mapping(out))
+}
+
+/// What a block's title is: the computer's name, or a built package's. (One that only sets things
+/// up has its folder's, and a person their login's.)
+fn titled(kind: &str, has: impl Fn(&str) -> bool) -> Option<&'static str> {
+    match kind {
+        "system" => Some("hostname"),
+        "package" if ["source", "install", "build", "patches", "version", "requires"].iter().any(|k| has(k)) => Some("name"),
+        _ => None,
+    }
+}
+
+fn yaml_key(word: &str) -> &str {
+    YAML.iter().find(|(here, _)| *here == word).map_or(word, |(_, y)| y)
+}
+
+fn a_test(s: &Section) -> Result<Value, Mistake> {
+    Ok(match &s.body {
+        Node::Text(expect) => Value::Mapping([("run".into(), Value::from(s.title.as_str())), ("expect".into(), expect.as_str().into())].into_iter().collect()),
+        Node::Rows(rows) => match settings(rows, &|_, n, _| data(n))? {
+            Value::Mapping(m) => m.into_iter().map(|(k, v)| (if k == "command" { "run".into() } else { k }, v)).collect::<Mapping>().into(),
+            v => v,
+        },
+        _ => return Err(mistake(s.line, "a test is a command and the text it has to say")),
+    })
 }
 
 /// A nami file's text, in either language, as what's wanted of it.
@@ -484,14 +584,14 @@ pub fn read<T: serde::de::DeserializeOwned>(text: &str) -> Result<T, serde_yaml:
 }
 
 /// What a package made ready elsewhere requires, it may also open as it runs, and that can't be
-/// seen in it: it finds all of it.
-fn one_list(package: &mut Mapping) {
+/// seen in it: it finds all of it. Worked out from the one list, whenever that changes.
+pub fn one_list(package: &mut Mapping) {
     const READY: &str = "autoPatchelfHook";
-    let Some(Value::Sequence(all)) = package.get("deps") else { return };
-    if all.iter().any(|d| d == READY) {
-        let runs: Vec<Value> = all.iter().filter(|d| *d != READY).cloned().collect();
-        package.insert("runtime-deps".into(), runs.into());
-    }
+    let runs = package.get("deps").and_then(Value::as_sequence).filter(|all| all.iter().any(|d| d == READY)).map(|all| all.iter().filter(|d| *d != READY).cloned().collect::<Vec<Value>>());
+    match runs {
+        Some(runs) => package.insert("runtime-deps".into(), runs.into()),
+        None => package.remove("runtime-deps"),
+    };
 }
 
 /// Imported names, wherever packages are listed, as the addresses they stand for.
@@ -629,11 +729,33 @@ system laptop {
         }
     }
 
+    const EXAMPLES: [&str; 4] = [include_str!("../examples/laptop.nami"), include_str!("../examples/ripgrep.nami"), include_str!("../examples/desktops/hyprland-desktop/package.nami"), include_str!("../examples/checks.nami")];
+
     #[test]
-    fn the_examples_read() {
-        for f in [include_str!("../examples/laptop.nami"), include_str!("../examples/ripgrep.nami"), include_str!("../examples/desktops/hyprland-desktop/package.nami"), include_str!("../examples/checks.nami")] {
+    fn what_was_read_put_back_changes_nothing() {
+        for f in EXAMPLES {
             assert!(is(f));
-            from_str(f).unwrap();
+            assert_eq!(put(f, &from_str(f).unwrap()).unwrap(), f);
         }
+    }
+
+    #[test]
+    fn a_change_is_its_own_lines() {
+        let text = EXAMPLES[0];
+        let mut v = from_str(text).unwrap();
+        v["timezone"] = "UTC".into();
+        let packages = v["packages"].as_sequence_mut().unwrap();
+        packages.retain(|p| p != "github:shiolabs/nami-packages/packages/atuin");
+        packages.push("gimp".into());
+        let got = put(text, &v).unwrap();
+        // The import goes with the last use of what it brought.
+        let want = text.replace("Europe/Copenhagen", "UTC").replace("	miniflux
+	atuin
+}", "	miniflux
+}").replace("		atuin
+", "		gimp
+");
+        assert_eq!(got, want);
+        assert_eq!(from_str(&got).unwrap(), v);
     }
 }

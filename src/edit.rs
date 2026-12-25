@@ -1,0 +1,474 @@
+//! Changing a file by what it should say: [`put`] takes the text and the value it's to have, and
+//! changes the lines that differ, no others. Its comments, order and layout stay. (A lens, as
+//! programming-language research calls it: what's read back is what was put, and putting back
+//! what was read changes nothing. The tests hold it to both, on every real file.)
+
+use super::*;
+
+/// Lines `from..to` (from 0) become `with`.
+struct Change {
+    from: usize,
+    to: usize,
+    with: Vec<String>,
+}
+
+struct Editor<'a> {
+    lines: Vec<&'a str>,
+    /// Each line's trailing comment, `  // mine`, with the space before it.
+    comments: Vec<&'a str>,
+    /// One step of indentation, as the file has it.
+    step: String,
+    imports: &'a [Import],
+    changes: Vec<Change>,
+}
+
+/// `text` as the value `want`, in nami's keys (as [`from_str`] gives them).
+pub fn put(text: &str, want: &Value) -> Result<String, Mistake> {
+    let f = file(text)?;
+    let Value::Mapping(want) = want else { return Err(mistake(1, "a file is settings")) };
+    let lines: Vec<&str> = text.lines().collect();
+    let mut comments = vec![""; lines.len()];
+    for (i, end) in tokens(text)?.windows(2).filter(|w| w[1].token == Token::End && w[0].token != Token::End).map(|w| (w[0].end - 1, w[0].to)) {
+        comments[i] = lines[i].get(end..).filter(|c| c.trim_start().starts_with("//")).unwrap_or("");
+    }
+    let step = lines.iter().map(|l| &l[..l.len() - l.trim_start().len()]).find(|p| !p.is_empty()).unwrap_or("\t").to_string();
+    let mut e = Editor { lines, comments, step, imports: &f.imports, changes: Vec::new() };
+    if f.sections.iter().all(|s| s.kind == "test") {
+        e.tests(&f.sections, want)?;
+    } else {
+        for s in &f.sections {
+            e.section(s, want)?;
+        }
+        e.unused(want);
+    }
+    Ok(e.written())
+}
+
+impl Editor<'_> {
+    fn indent(&self, line: usize) -> String {
+        let l = self.lines[line - 1];
+        l[..l.len() - l.trim_start().len()].to_string()
+    }
+
+    fn change(&mut self, from: usize, to: usize, with: Vec<String>) {
+        self.changes.push(Change { from: from - 1, to, with });
+    }
+
+    fn written(mut self) -> String {
+        // (From the end, so the lines before stay where they are; what's added at one place in order.)
+        self.changes.sort_by_key(|c| (c.from, c.to));
+        let mut lines: Vec<String> = self.lines.iter().map(|l| l.to_string()).collect();
+        for c in self.changes.into_iter().rev() {
+            lines.splice(c.from..c.to, c.with);
+        }
+        let mut out = lines.join("\n");
+        out.push('\n');
+        out
+    }
+
+    fn section(&mut self, s: &Section, want: &Mapping) -> Result<(), Mistake> {
+        let Node::Rows(rows) = &s.body else { return Ok(()) };
+        let mut want = want.clone();
+        // (Worked out from what it requires, never written.)
+        want.remove("runtime-deps");
+        let key = titled(&s.kind, |k| want.contains_key(yaml_key(k)));
+        if key.is_some_and(|k| !want.contains_key(k)) {
+            return Err(hinted(s.line, format!("a {} always has a name", s.kind), "Give it another instead."));
+        }
+        if let Some(Value::String(title)) = key.and_then(|k| want.remove(k)).filter(|t| *t != s.title) {
+            let l = self.lines[s.line - 1];
+            let l = format!("{}{}{}", &l[..s.title_at.0], name(&title), &l[s.title_at.1..]);
+            if s.line == s.end {
+                return self.one_line(s, rows, &want, &l);
+            }
+            self.change(s.line, s.line, vec![l]);
+        }
+        // nami's keys, as the words they are here.
+        let want: Mapping = want.into_iter().map(|(k, v)| (k.as_str().and_then(|k| YAML.iter().find(|(_, y)| *y == k)).map_or(k.clone(), |(here, _)| (*here).into()), v)).collect();
+        if s.line == s.end {
+            let l = self.lines[s.line - 1].to_string();
+            return self.one_line(s, rows, &want, &l);
+        }
+        self.rows(&s.kind, &[], rows, &want, s.line, s.end)
+    }
+
+    /// `user ada { }`: written out when it gets something.
+    fn one_line(&mut self, s: &Section, rows: &[Row], want: &Mapping, line: &str) -> Result<(), Mistake> {
+        let had = settings(rows, &|name, n, line| word(&s.kind, name, n, line))?;
+        if had == Value::Mapping(want.clone()) {
+            self.change(s.line, s.line, vec![line.to_string()]);
+            return Ok(());
+        }
+        let mut with = vec![format!("{} {{", line[..line.find('{').unwrap_or(line.len())].trim_end())];
+        for (k, v) in want {
+            with.extend(self.setting(&s.kind, &[], k.as_str().unwrap_or_default(), v, &self.step.clone(), None)?);
+        }
+        with.push("}".into());
+        self.change(s.line, s.line, with);
+        Ok(())
+    }
+
+    /// The settings of the block on lines `opened..=closed`, at `path` in its section.
+    fn rows(&mut self, kind: &str, path: &[&str], rows: &[Row], want: &Mapping, opened: usize, closed: usize) -> Result<(), Mistake> {
+        let mut had = std::collections::HashSet::new();
+        for r in rows {
+            let k = text(&r.name).unwrap_or_default();
+            had.insert(k.to_string());
+            let Some(want) = want.get(k) else {
+                self.change(r.line, r.end, Vec::new());
+                continue;
+            };
+            let Some(node) = r.values.first() else { continue };
+            let is = if path.is_empty() { word(kind, k, node, r.line)? } else { under(path, k, node, r.line)? };
+            if self.brought(is.clone()) == *want {
+                continue;
+            }
+            let inner: Vec<&str> = path.iter().copied().chain([k]).collect();
+            let many = r.end > r.line;
+            match (node, want) {
+                (Node::Rows(rows), Value::Sequence(want)) if many && is_set(path, k) => self.set(rows, want, r)?,
+                (Node::Rows(rows), Value::Mapping(want)) if many && !want.is_empty() && !is_set(path, k) => self.rows(kind, &inner, rows, want, r.line, r.end)?,
+                (Node::List(items), Value::Sequence(want)) if many && !want.is_empty() => self.list(items, want, r)?,
+                _ => {
+                    let mut with = self.setting(kind, path, k, want, &self.indent(r.line), Some(r))?;
+                    let comment = self.comments[r.end - 1];
+                    if !comment.is_empty() {
+                        // (After the `{` or the backtick it opens with it would be the text's or lost at the end.)
+                        let at = if with.len() == 1 || with[0].ends_with('{') { 0 } else { with.len() - 1 };
+                        with[at].push_str(comment);
+                    }
+                    self.change(r.line, r.end, with);
+                }
+            }
+        }
+        let pad = rows.last().map(|r| self.indent(r.line)).unwrap_or_else(|| self.indent(opened) + &self.step);
+        let mut with = Vec::new();
+        for (k, v) in want.iter().filter(|(k, _)| k.as_str().is_some_and(|k| !had.contains(k))) {
+            with.extend(self.setting(kind, path, k.as_str().unwrap_or_default(), v, &pad, None)?);
+        }
+        // A new line's value starts where the line's before it does, when it can.
+        if let (Some(last), [one]) = (rows.last().filter(|r| r.line == r.end && r.values.len() == 1 && r.end + 1 == closed), with.as_mut_slice()) {
+            if let Some((name, value)) = one[pad.len()..].split_once(' ').filter(|_| last.value_from > last.name_to + 1 || last.name_to >= pad.len()) {
+                let wide = last.value_from.saturating_sub(pad.len() + 1).max(name.len());
+                *one = format!("{pad}{name:<wide$} {value}");
+            }
+        }
+        if !with.is_empty() {
+            self.changes.push(Change { from: closed - 1, to: closed - 1, with });
+        }
+        Ok(())
+    }
+
+    /// A set's lines: what's in it stays where it is, what's new goes last.
+    fn set(&mut self, rows: &[Row], want: &[Value], of: &Row) -> Result<(), Mistake> {
+        let had: Vec<Value> = rows.iter().map(|r| Ok(self.brought(Value::Sequence(vec![member(r)?])).as_sequence().map(|s| s[0].clone()).unwrap_or_default())).collect::<Result<_, _>>()?;
+        let (pairs, new) = matched(&had, want);
+        let pad = rows.first().map(|r| self.indent(r.line)).unwrap_or_else(|| self.indent(of.line) + &self.step);
+        for (r, to) in rows.iter().zip(pairs) {
+            let Some(to) = to else {
+                self.change(r.line, r.end, Vec::new());
+                continue;
+            };
+            if had[rows.iter().position(|o| o.line == r.line).unwrap_or_default()] == *to {
+                continue;
+            }
+            // Its own settings, line by line, when that's what changed; its name alone, when it's that.
+            if let (Some(Node::Rows(inner)), Some((k, Value::Mapping(m)))) = (r.values.first(), one(to)) {
+                if r.end > r.line && !m.is_empty() {
+                    if self.here(k) != text(&r.name).unwrap_or_default() {
+                        let l = self.lines[r.line - 1];
+                        self.change(r.line, r.line, vec![format!("{pad}{}{}", name(&self.here(k)), &l[r.name_to..])]);
+                    }
+                    self.rows("", &["packages", "- "], inner, m, r.line, r.end)?;
+                    continue;
+                }
+            }
+            let mut with = self.member(to, &pad)?;
+            with[0].push_str(self.comments[r.end - 1]);
+            self.change(r.line, r.end, with);
+        }
+        let mut with = Vec::new();
+        for v in new {
+            with.extend(self.member(v, &pad)?);
+        }
+        if !with.is_empty() {
+            self.changes.push(Change { from: of.end - 1, to: of.end - 1, with });
+        }
+        Ok(())
+    }
+
+    /// Another program's list, one to a line. (Two on a line are written out anew.)
+    fn list(&mut self, items: &[Item], want: &[Value], of: &Row) -> Result<(), Mistake> {
+        let had: Vec<Value> = items.iter().map(|i| data(&i.node)).collect::<Result<_, _>>()?;
+        let apart = items.windows(2).all(|w| w[0].end < w[1].line) && items.iter().all(|i| i.line > of.line && i.end < of.end);
+        let (pairs, new) = matched(&had, want);
+        let pad = items.first().map(|r| self.indent(r.line)).unwrap_or_else(|| self.indent(of.line) + &self.step);
+        if !apart {
+            let k = text(&of.name).unwrap_or_default();
+            let with = self.setting("", &["-"], k, &Value::Sequence(want.to_vec()), &self.indent(of.line), Some(of))?;
+            self.change(of.line, of.end, with);
+            return Ok(());
+        }
+        for ((i, to), had) in items.iter().zip(pairs).zip(&had) {
+            match to {
+                None => self.change(i.line, i.end, Vec::new()),
+                Some(to) if to == had => {}
+                Some(to) => {
+                    let mut with = self.value(to, &pad)?;
+                    with[0].insert_str(0, &pad);
+                    let last = with.len() - 1;
+                    with[last].push_str(self.comments[i.end - 1]);
+                    self.change(i.line, i.end, with);
+                }
+            }
+        }
+        let mut with = Vec::new();
+        for v in new {
+            let mut lines = self.value(v, &pad)?;
+            lines[0].insert_str(0, &pad);
+            with.extend(lines);
+        }
+        if !with.is_empty() {
+            self.changes.push(Change { from: of.end - 1, to: of.end - 1, with });
+        }
+        Ok(())
+    }
+
+    fn tests(&mut self, sections: &[Section], want: &Mapping) -> Result<(), Mistake> {
+        for s in sections {
+            match want.get(s.title.as_str()) {
+                None => self.change(s.line, s.end, Vec::new()),
+                Some(v) if *v == a_test(s)? => {}
+                Some(v) => {
+                    let with = self.a_test(&s.title, v)?;
+                    self.change(s.line, s.end, with);
+                }
+            }
+        }
+        let end = self.lines.len();
+        let mut with = Vec::new();
+        for (k, v) in want.iter().filter(|(k, _)| !sections.iter().any(|s| *k == &Value::from(s.title.as_str()))) {
+            with.push(String::new());
+            with.extend(self.a_test(k.as_str().unwrap_or_default(), v)?);
+        }
+        if !with.is_empty() {
+            self.changes.push(Change { from: end, to: end, with });
+        }
+        Ok(())
+    }
+
+    fn a_test(&self, title: &str, v: &Value) -> Result<Vec<String>, Mistake> {
+        let m = v.as_mapping().ok_or_else(|| mistake(1, format!("{title}: a test is a command and what it has to say")))?;
+        let mut out = vec![format!("test {} {{", quote(title))];
+        for (k, v) in m {
+            let k = if k == "run" { "command" } else { k.as_str().unwrap_or_default() };
+            out.extend(self.setting("", &["-"], k, v, &self.step.clone(), None)?);
+        }
+        out.push("}".into());
+        Ok(out)
+    }
+
+    /// Imports nothing uses any more go, as an unused one is a mistake.
+    fn unused(&mut self, want: &Mapping) {
+        let listed: std::collections::HashSet<&str> = ["packages", "without", "deps"]
+            .iter()
+            .filter_map(|k| want.get(*k)?.as_sequence())
+            .flatten()
+            .filter_map(|v| v.as_str().or_else(|| one(v).map(|(k, _)| k)))
+            .collect();
+        let gone: Vec<&Import> = self.imports.iter().filter(|i| !listed.contains(i.address.as_str())).collect();
+        let mut whole = std::collections::BTreeSet::new();
+        for i in &gone {
+            let all = self.imports.iter().filter(|o| o.all == i.all).count();
+            if gone.iter().filter(|o| o.all == i.all).count() == all {
+                if whole.insert(i.all) {
+                    self.change(i.all.0, i.all.1, Vec::new());
+                }
+            } else {
+                self.change(i.line, i.line, Vec::new());
+            }
+        }
+    }
+
+    /// A list as nami reads it, its imported names their addresses.
+    fn brought(&self, mut v: Value) -> Value {
+        let address = |n: &str| self.imports.iter().find(|i| i.here == n).map(|i| i.address.clone());
+        if let Value::Sequence(l) = &mut v {
+            for x in l {
+                if let Some(a) = x.as_str().and_then(address) {
+                    *x = a.into();
+                } else if let Some((a, inner)) = one(x).and_then(|(k, v)| Some((address(k)?, v.clone()))) {
+                    *x = Value::Mapping([(a.into(), inner)].into_iter().collect());
+                }
+            }
+        }
+        v
+    }
+
+    /// The name something at `address` has here.
+    fn here(&self, address: &str) -> String {
+        self.imports.iter().find(|i| i.address == address).map_or(address, |i| &i.here).to_string()
+    }
+
+    // ---------- writing what's new ----------
+
+    /// `k` and its value, from `pad` in. `was`: the line it was, for the space before its value.
+    fn setting(&self, kind: &str, path: &[&str], k: &str, v: &Value, pad: &str, was: Option<&Row>) -> Result<Vec<String>, Mistake> {
+        let gap = was.filter(|r| r.value_from > r.name_to).map_or(1, |r| r.value_from - r.name_to);
+        let head = format!("{pad}{}", name(k));
+        let lines = match v {
+            Value::Sequence(l) if is_set(path, k) => match l.as_slice() {
+                [Value::String(x)] if was.is_none_or(|r| !matches!(r.values.first(), Some(Node::Rows(_)))) => vec![name(&self.here(x))],
+                l => {
+                    let inner = format!("{pad}{}", self.step);
+                    let mut out = vec!["{".to_string()];
+                    for x in l {
+                        out.extend(self.member(x, &inner)?);
+                    }
+                    out.push(format!("{pad}}}"));
+                    out
+                }
+            },
+            // Text, whatever it looks like.
+            Value::Number(_) | Value::Bool(_) if matches!(path, ["environment" | "aliases"]) => vec![quote(&scalar_text(v).unwrap_or_default())],
+            Value::Mapping(m) if kind == "package" && path.is_empty() && k == "source" && one(v).is_some_and(|(k, _)| k == "url" || k == "path") => {
+                let s = m.values().next().and_then(Value::as_str).unwrap_or_default();
+                let again = if s.starts_with("./") || s.starts_with("../") { "path" } else { "url" };
+                if one(v).is_some_and(|(k, _)| k == again) && bare(s) { vec![s.to_string()] } else { self.value(v, pad)? }
+            }
+            // nami's own words take plain ones: `timezone Europe/Copenhagen`.
+            Value::String(s) if path.is_empty() && !kind.is_empty() && bare(s) && (k == "version" || plain(s).is_string()) => vec![s.clone()],
+            v => self.value(v, pad)?,
+        };
+        let mut lines = lines;
+        let wide = if lines.len() == 1 { gap } else { 1 };
+        lines[0] = format!("{head}{:wide$}{}", "", lines[0]);
+        Ok(lines)
+    }
+
+    /// One line of a set, or its lines when it has a setup of its own.
+    fn member(&self, v: &Value, pad: &str) -> Result<Vec<String>, Mistake> {
+        if let Some(s) = scalar_text(v) {
+            return Ok(vec![format!("{pad}{}", name(&self.here(&s)))]);
+        }
+        let (k, v) = one(v).ok_or_else(|| mistake(1, "a set has names, each with one version or setup"))?;
+        let mut lines = match v {
+            Value::Mapping(_) | Value::Sequence(_) | Value::Tagged(_) => self.value(v, pad)?,
+            v => {
+                let s = scalar_text(v).unwrap_or_default();
+                vec![if bare(&s) { s } else { quote(&s) }]
+            }
+        };
+        lines[0] = format!("{pad}{} {}", name(&self.here(k)), lines[0]);
+        Ok(lines)
+    }
+
+    /// A value in another program's settings: its lines, the first without its indentation.
+    fn value(&self, v: &Value, pad: &str) -> Result<Vec<String>, Mistake> {
+        let inner = format!("{pad}{}", self.step);
+        Ok(match v {
+            Value::Null => vec!["none".into()],
+            Value::Bool(b) => vec![b.to_string()],
+            Value::Number(n) => {
+                let s = n.to_string();
+                // (1e21 and .inf are no numbers here.)
+                if plain(&s) == *v { vec![s] } else { return Err(mistake(1, format!("{s} can't be written here as a number"))) }
+            }
+            Value::String(s) if s.ends_with('\n') && !s.contains('\r') && !s.lines().any(|l| l.trim() == "`") => {
+                let mut out = vec!["`".to_string()];
+                out.extend(s[..s.len() - 1].split('\n').map(|l| if l.is_empty() { String::new() } else { format!("{inner}{l}") }));
+                out.push(format!("{inner}`"));
+                out
+            }
+            Value::String(s) => vec![quote(s)],
+            Value::Tagged(t) => match &t.value {
+                Value::String(s) => vec![format!("{} {}", t.tag.to_string().trim_start_matches('!'), quote(s))],
+                _ => return Err(mistake(1, "a secret is text")),
+            },
+            Value::Mapping(m) if m.is_empty() => vec!["{ }".into()],
+            Value::Mapping(m) => {
+                let mut out = vec!["{".to_string()];
+                for (k, v) in m {
+                    let k = scalar_text(k).ok_or_else(|| mistake(1, "a setting's name is text"))?;
+                    out.extend(self.setting("", &["-"], &k, v, &inner, None)?);
+                }
+                out.push(format!("{pad}}}"));
+                out
+            }
+            Value::Sequence(l) => {
+                let items: Vec<Vec<String>> = l.iter().map(|v| self.value(v, &inner)).collect::<Result<_, _>>()?;
+                let short = format!("[{}]", items.iter().map(|i| i[0].as_str()).collect::<Vec<_>>().join(" "));
+                if items.iter().all(|i| i.len() == 1) && short.len() < 80 {
+                    vec![short]
+                } else {
+                    let mut out = vec!["[".to_string()];
+                    for mut i in items {
+                        i[0].insert_str(0, &inner);
+                        out.extend(i);
+                    }
+                    out.push(format!("{pad}]"));
+                    out
+                }
+            }
+        })
+    }
+}
+
+fn is_set(path: &[&str], k: &str) -> bool {
+    path.is_empty() && SETS.contains(&k) || matches!(path, ["files", _]) && FILE_SETS.contains(&k)
+}
+
+/// `name: value`, a map with one key.
+fn one(v: &Value) -> Option<(&str, &Value)> {
+    v.as_mapping().filter(|m| m.len() == 1)?.iter().next().and_then(|(k, v)| Some((k.as_str()?, v)))
+}
+
+/// Which of `want` each of `had` is to be, if any, and what's new: the same; else one of the same
+/// name; else, when one goes and one comes, that one in its place.
+fn matched<'a>(had: &[Value], want: &'a [Value]) -> (Vec<Option<&'a Value>>, Vec<&'a Value>) {
+    let mut left: Vec<Option<&Value>> = want.iter().map(Some).collect();
+    let mut out: Vec<Option<&Value>> = vec![None; had.len()];
+    let named = |v: &Value| v.as_str().map(String::from).or_else(|| one(v).map(|(k, _)| k.to_string()));
+    for by_name in [false, true] {
+        for (h, o) in had.iter().zip(&mut out).filter(|(_, o)| o.is_none()) {
+            let is = |w: &Value| if by_name { named(w).is_some() && named(w) == named(h) } else { w == h };
+            if let Some(w) = left.iter_mut().find(|w| w.is_some_and(is)) {
+                *o = w.take();
+            }
+        }
+    }
+    let gone: Vec<usize> = (0..had.len()).filter(|&i| out[i].is_none()).collect();
+    if let ([i], 1) = (gone.as_slice(), left.iter().flatten().count()) {
+        out[*i] = left.iter_mut().find_map(Option::take);
+    }
+    (out, left.into_iter().flatten().collect())
+}
+
+/// Whether `s` can be written without quotes.
+fn bare(s: &str) -> bool {
+    s.chars().next().is_some_and(|c| c.is_alphanumeric() || "_~./@+".contains(c)) && !s.starts_with("//") && !s.contains(|c: char| c.is_whitespace() || c.is_control() || "{}[]\"`".contains(c)) && !["true", "false", "none", "secret", "gvariant"].contains(&s)
+}
+
+fn name(s: &str) -> String {
+    if bare(s) { s.to_string() } else { quote(s) }
+}
+
+/// Text on one line: `"..."`, or in backticks when that spares it escapes.
+fn quote(s: &str) -> String {
+    if s.contains(['"', '\\']) && !s.contains('`') && !s.contains(char::is_control) {
+        return format!("`{s}`");
+    }
+    let mut out = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            c if c.is_control() => out.push_str(&format!("\\u{{{:x}}}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}

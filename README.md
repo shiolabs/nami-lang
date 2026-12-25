@@ -49,7 +49,11 @@ A file holds one `system`, `user` or `package`, or any number of `test`s.
 
 `` test `command` "expected" `` is a command and what it has to say, a regular expression.
 
+## In a program
+
+`nami_lang::from_str(text)` is the file as a value. `nami_lang::put(text, &value)` is the text with that
+value instead: only the lines that differ change, and comments, order and layout stay.
+
 ## Not yet
 
-`provides`, and a `test` inside a package. A formatter. Editor support. Writing the language, for
-programs that change a file and keep its comments.
+`provides`, and a `test` inside a package. A formatter. Editor support. The words can still change.
