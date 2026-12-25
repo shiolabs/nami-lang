@@ -2,18 +2,18 @@
 
 Every word a file can have. The [grammar](grammar.md) is a page of its own.
 
-```go
+```hcl
 from nixpkgs import {
-	firefox
-	python3
+    firefox
+    python3
 }
 
 system laptop {
-	timezone Europe/Copenhagen
-	packages {
-		firefox
-		python3 3.12
-	}
+    timezone Europe/Copenhagen
+    packages {
+        firefox
+        python3 3.12
+    }
 }
 ```
 
