@@ -84,7 +84,7 @@ pub fn places(text: &str) -> Result<Vec<(Vec<String>, usize, usize)>, Mistake> {
                         }
                     }
                 }
-                // (One alone, on its set's line: `packages firefox`.)
+                // (A person's one key, on its line.)
                 Some(v) if holds_set(path, k) && super::text(v).is_some() => {
                     let mut at = at.clone();
                     at.push(format!("- {}", super::text(v).unwrap_or_default()));
@@ -395,6 +395,7 @@ impl Editor<'_> {
             for v in l {
                 let group = one(v).is_some_and(|(k, v)| v.is_sequence() && SOURCES.contains(&k));
                 if let Some(n) = v.as_str().or_else(|| one(v).map(|(k, _)| k)).filter(|_| !group) {
+                    let n = if word == "extends" { versioned(n).map_or(n, |(n, _)| n) } else { n };
                     let address = address_of(&self.kind, word, n);
                     if !out.iter().any(|o| o.0 == address && o.2 == word) {
                         out.push((address, n.to_string(), word.to_string()));
@@ -526,7 +527,7 @@ impl Editor<'_> {
         let inside: Vec<&str> = path.iter().copied().chain([k]).collect();
         let lines = match v {
             Value::Sequence(l) if holds_set(path, k) || path.is_empty() && !kind.is_empty() && k == "desktop" => match l.as_slice() {
-                [Value::String(x)] if k != "ssh-key" && alone(&self.kind, &self.title, in_list(&inside), x).is_none() && was.is_none_or(|r| !matches!(r.values.first(), Some(Node::Rows(_)))) => vec![name(&self.here(in_list(&inside), x))],
+                [Value::String(x)] if path.is_empty() && k == "desktop" && was.is_none_or(|r| !matches!(r.values.first(), Some(Node::Rows(_)))) => vec![name(&self.here(in_list(&inside), x))],
                 l => {
                     let inner = format!("{pad}{}", self.step);
                     let mut out = vec!["{".to_string()];
@@ -543,6 +544,10 @@ impl Editor<'_> {
                 let s = m.values().next().and_then(Value::as_str).unwrap_or_default();
                 let again = if s.starts_with("./") || s.starts_with("../") { "path" } else { "url" };
                 if one(v).is_some_and(|(k, _)| k == again) && bare(s) { vec![s.to_string()] } else { self.value(v, pad)? }
+            }
+            Value::String(s) if path.is_empty() && !kind.is_empty() && k == "extends" && versioned(s).is_some() => {
+                let (n, v) = versioned(s).unwrap_or_default();
+                vec![format!("{} {v}", name(&self.here(k, n)))]
             }
             Value::String(s) if path.is_empty() && !kind.is_empty() && (PICKS.contains(&k) || k == "extends") => vec![name(&self.here(k, s))],
             // nami's own words take plain ones: `timezone Europe/Copenhagen`.

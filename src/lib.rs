@@ -126,12 +126,30 @@ pub fn normal(v: &mut Value) {
                     path.pop();
                 }
             }
+            // `npm:prettier@3` is prettier, at 3: the version goes after the name where it's listed.
+            Value::Sequence(l) if path.last().is_some_and(|k| k == "packages") => {
+                for v in l.iter_mut() {
+                    if let Some((n, at)) = v.as_str().and_then(versioned).map(|(n, at)| (n.to_string(), at.to_string())) {
+                        *v = Value::Mapping([(n.into(), at.into())].into_iter().collect());
+                    }
+                    if path.len() == 1 {
+                        go(v, path);
+                    }
+                }
+            }
             // (`- git: { ... }`: git's own.)
             Value::Sequence(l) if path.len() == 1 => l.iter_mut().for_each(|v| go(v, path)),
             _ => {}
         }
     }
     go(v, &mut Vec::new());
+}
+
+/// A package's name or address, and the version after its `@`. (`npm:@scope/tool` has none; a
+/// repository's `@ref`, and a folder's name, are something else.)
+fn versioned(s: &str) -> Option<(&str, &str)> {
+    let source = s.split_once(':').is_none_or(|(from, _)| SOURCES.contains(&from));
+    s.rsplit_once('@').filter(|(n, v)| source && !n.is_empty() && !n.ends_with([':', '/']) && !n.starts_with(['.', '/', '~']) && !v.is_empty() && !v.contains(['/', ':', '#']))
 }
 
 /// The blocks that can go without a name: the rules are for every agent, and a computer that says
@@ -500,11 +518,21 @@ fn import(r: &mut Reader, line: usize) -> Result<Vec<(String, String, usize)>, M
             Token::Word(w) => w,
             _ => return Err(mistake(at, "import needs the names it brings")),
         };
+        // (One place for a version, whichever name it goes with.)
+        let version = |name: &str, v: &str| hinted(at, "an import has no version", format!("It goes where the package is listed: {name} {v}"));
+        if let Some((n, v)) = versioned(&name) {
+            return Err(version(n.rsplit('/').next().unwrap_or(n), v));
+        }
         let mut here = name.clone();
         if *r.peek() == Token::Word("as".into()) {
             r.at += 1;
             let Token::Word(w) = r.next().0 else { return Err(mistake(at, format!("{name} as what?"))) };
             here = w;
+        }
+        match r.peek().clone() {
+            Token::End | Token::Eof | Token::Mark('}') => {}
+            Token::Word(v) if v.starts_with(|c: char| c.is_ascii_digit()) => return Err(version(&here, &v)),
+            _ => return Err(hinted(at, "one name to a line", format!("Several go in {{ }}, one to a line: from {source} import {{"))),
         }
         out.push((here, address(&name).unwrap_or_default(), at));
         if !many {
@@ -575,13 +603,14 @@ fn settings(rows: &[Row], read: Reads) -> Result<Value, Mistake> {
 fn set(path: &[&str], n: &Node, line: usize) -> Result<Value, Mistake> {
     let word = path.last().copied().unwrap_or_default();
     let rows = match n {
-        Node::Rows(rows) => rows.clone(),
-        Node::Word(_) | Node::Text(_) => vec![Row { name: n.clone(), values: Vec::new(), line, end: line, name_to: 0, value_from: 0 }],
+        Node::Rows(rows) => rows,
+        // (One way to write it: one more is one more line.)
+        Node::Word(_) | Node::Text(_) => return Err(hinted(line, format!("{word} takes names in {{ }}, one to a line"), format!("{word} {{, {} on a line of its own, and }}.", text(n).unwrap_or_default()))),
         _ => return Err(hinted(line, format!("{word} takes names"), format!("{word} {{ ... }}, one to a line."))),
     };
     let mut out = Vec::new();
     let mut had = std::collections::HashSet::new();
-    for r in &rows {
+    for r in rows {
         let name = text(&r.name).unwrap_or_default();
         if name == "true" || name == "false" {
             return Err(mistake(r.line, format!("{word} takes names, and {name} is a yes or no")));
@@ -1007,6 +1036,16 @@ fn resolve(kind: &str, title: &str, loose: bool, rows: &mut [Row], imports: &[Im
     };
     for r in rows {
         let word = text(&r.name).unwrap_or_default().to_string();
+        // `extends syncthing 2.1`, which YAML has as syncthing@2.1.
+        if let ("extends", [Node::Word(_), Node::Word(v)]) = (word.as_str(), r.values.as_slice()) {
+            let v = v.clone();
+            let mut alone = Row { values: vec![r.values[0].clone()], ..r.clone() };
+            names("extends", &mut alone)?;
+            r.values[0] = alone.values.remove(0);
+            let name = text(&r.values[0]).unwrap_or_default().to_string();
+            r.values = vec![Node::Word(format!("{name}@{v}"))];
+            continue;
+        }
         if is_imported(kind, &word) && word != "tools" {
             names(&word, r)?;
             // What a project's own service runs with.
@@ -1096,7 +1135,9 @@ system laptop {
 			}
 		}
 	}
-	exclude printing
+	exclude {
+		printing
+	}
 	environment {
 		LEVEL "010"
 	}
@@ -1122,15 +1163,15 @@ system laptop {
     fn a_package_has_one_list_of_what_it_requires() {
         let p = from_str("from nixpkgs import {\n\tautoPatchelfHook\n\tlibgcc.lib\n}\npackage bat-bin {\n\tversion 0.27\n\tsource https://example.org/bat.tar.gz\n\trequires {\n\t\tautoPatchelfHook\n\t\tlibgcc.lib\n\t}\n}\n").unwrap();
         assert_eq!(p, yaml("name: bat-bin\nversion: \"0.27\"\nsource:\n  url: https://example.org/bat.tar.gz\ndeps:\n  - autoPatchelfHook\n  - libgcc.lib\nruntime-deps:\n  - libgcc.lib\n"));
-        let p = from_str("from nixpkgs import zlib\npackage tool {\n\tsource ./src\n\trequires zlib\n}\n").unwrap();
+        let p = from_str("from nixpkgs import zlib\npackage tool {\n\tsource ./src\n\trequires {\n\t\tzlib\n\t}\n}\n").unwrap();
         assert_eq!(p, yaml("name: tool\nsource:\n  path: ./src\ndeps:\n  - zlib\n"));
         // One that only sets things up is named by its folder, as in YAML.
-        assert_eq!(from_str("from nixpkgs import jq\npackage look {\n\tpackages jq\n}\n").unwrap(), yaml("packages:\n  - jq\n"));
+        assert_eq!(from_str("from nixpkgs import jq\npackage look {\n\tpackages {\n\t\tjq\n\t}\n}\n").unwrap(), yaml("packages:\n  - jq\n"));
     }
 
     #[test]
     fn a_folder_above_is_one_too() {
-        let p = |s: &str| from_str(&format!("from {s} import vpn\nuser a {{\n\tpackages vpn\n}}\n"));
+        let p = |s: &str| from_str(&format!("from {s} import vpn\nuser a {{\n\tpackages {{\n\t\tvpn\n\t}}\n}}\n"));
         for (from, at) in [("..", "../vpn"), (".", "./vpn"), ("../shared/", "../shared/vpn")] {
             assert_eq!(p(from).unwrap(), yaml(&format!("packages:\n  - {at}\n")));
         }
@@ -1146,7 +1187,7 @@ system laptop {
         let mut w = v.clone();
         w["provides"]["desktop"]["session"] = "sway".into();
         assert_eq!(put(p, &w).unwrap(), p.replace("session      hyprland", "session      \"sway\""));
-        assert_eq!(put("package hyprland-desktop {\n}\n", &v).unwrap(), p.replace("session      hyprland", "session \"hyprland\"").replace("packages {\n\t\thyprland\n\t}", "packages hyprland"));
+        assert_eq!(put("package hyprland-desktop {\n}\n", &v).unwrap(), p.replace("session      hyprland", "session \"hyprland\""));
         let c = "from ./desktops import hyprland-desktop\n\nsystem x {\n\tdesktop hyprland-desktop\n}\n";
         let v = from_str(c).unwrap();
         assert_eq!(v, yaml("hostname: x\ndesktop: ./desktops/hyprland-desktop\n"));
@@ -1191,8 +1232,30 @@ system laptop {
         assert_eq!(put(&t, &yaml("packages:\n  - git\n")).unwrap(), "from nixpkgs import git\n\nuser ada {\n\tpackages {\n\t\tgit\n\t}\n}\n");
         // Always: a name alone doesn't say where it's from.
         assert_eq!(wrong("user a {\n\tpackages {\n\t\tfirefox\n\t}\n}\n"), (3, "firefox: where is it from?".into()));
-        assert_eq!(wrong("package a {\n\trequires zlib\n}\n"), (2, "zlib: where is it from?".into()));
+        assert_eq!(wrong("package a {\n\trequires {\n\t\tzlib\n\t}\n}\n"), (3, "zlib: where is it from?".into()));
         assert_eq!(wrong("from flatub import x\nuser a { }\n"), (1, "flatub isn't somewhere nami imports from".into()));
+    }
+
+    /// A version goes after a name where it's listed, never on its import.
+    #[test]
+    fn a_version_has_one_place() {
+        let text = "from npm import {\n\tprettier\n\t@scope/tool as tool\n}\nfrom nixpkgs import nodejs\n\nuser ada {\n\tpackages {\n\t\tprettier 3\n\t\tnodejs 22\n\t\ttool\n\t}\n}\n";
+        let v = yaml("packages:\n  - npm:prettier: \"3\"\n  - nodejs: \"22\"\n  - npm:@scope/tool\n");
+        assert_eq!(from_str(text).unwrap(), v);
+        let was = yaml("packages:\n  - npm:prettier@3\n  - nodejs@22\n  - npm:@scope/tool\n");
+        assert_eq!(from_str(&put("user ada {\n}\n", &was).unwrap()).unwrap(), v);
+        for (import, says) in [("nodejs@22 as node", "nodejs 22"), ("nodejs 22", "nodejs 22")] {
+            let m = from_str(&format!("from nixpkgs import {import}\n\nuser ada {{\n\tpackages {{\n\t\tnode\n\t}}\n}}\n")).unwrap_err();
+            assert_eq!((m.line, m.message.as_str()), (1, "an import has no version"));
+            assert!(m.hint.unwrap().ends_with(says));
+        }
+        assert_eq!(wrong("from nixpkgs import jq git\nuser a { }\n"), (1, "one name to a line".into()));
+        let one = "from nixpkgs import syncthing\n\npackage mine {\n\textends syncthing 2.1\n}\n";
+        assert_eq!(from_str(one).unwrap()["extends"], "syncthing@2.1");
+        assert_eq!(put("package mine {\n}\n", &yaml("extends: syncthing@2.1\n")).unwrap(), one);
+        assert_eq!(put(one, &yaml("extends: syncthing@2.2\n")).unwrap(), one.replace("2.1", "2.2"));
+        // A set has one way to be written too.
+        assert_eq!(wrong("from nixpkgs import jq\nuser a {\n\tpackages jq\n}\n"), (3, "packages takes names in { }, one to a line".into()));
     }
 
     /// The other files nami has, each a block of its own.
@@ -1207,12 +1270,12 @@ system laptop {
             let made = put(&start, &v).unwrap_or_else(|m| panic!("{m}\n{start}"));
             assert_eq!(from_str(&made).unwrap(), v, "{made}");
         };
-        same("from nixpkgs import {\n\trustc\n\tcargo\n}\n\nproject shop {\n\tpackages {\n\t\trustc\n\t\tcargo\n\t}\n\tenvironment {\n\t\tPORT \"8080\"\n\t}\n\ttasks {\n\t\tbuild \"cargo build\"\n\t\tci {\n\t\t\trun     \"cargo test\"\n\t\t\tdepends build\n\t\t}\n\t}\n\tservices {\n\t\tpostgres\n\t\t./services/queue.nami {\n\t\t\tport 5433\n\t\t}\n\t}\n}\n", "packages:\n  - rustc\n  - cargo\nenv:\n  PORT: \"8080\"\ntasks:\n  build: cargo build\n  ci:\n    run: cargo test\n    depends:\n      - build\nservices:\n  - postgres\n  - ./services/queue.nami:\n      port: 5433\n");
-        same("from nixpkgs import postgresql\n\nservice postgres {\n\tabout    \"PostgreSQL, the database\"\n\tpackages postgresql\n\tport     5432\n\trun      `postgres -D {state}/data`\n\tas-root  false\n\texports {\n\t\tPGPORT \"{port}\"\n\t}\n}\n", "about: PostgreSQL, the database\npackages:\n  - postgresql\nport: 5432\nrun: postgres -D {state}/data\nas-root: false\nexports:\n  PGPORT: \"{port}\"\n");
+        same("from nixpkgs import {\n\trustc\n\tcargo\n}\n\nproject shop {\n\tpackages {\n\t\trustc\n\t\tcargo\n\t}\n\tenvironment {\n\t\tPORT \"8080\"\n\t}\n\ttasks {\n\t\tbuild \"cargo build\"\n\t\tci {\n\t\t\trun     \"cargo test\"\n\t\t\tdepends {\n\t\t\t\tbuild\n\t\t\t}\n\t\t}\n\t}\n\tservices {\n\t\tpostgres\n\t\t./services/queue.nami {\n\t\t\tport 5433\n\t\t}\n\t}\n}\n", "packages:\n  - rustc\n  - cargo\nenv:\n  PORT: \"8080\"\ntasks:\n  build: cargo build\n  ci:\n    run: cargo test\n    depends:\n      - build\nservices:\n  - postgres\n  - ./services/queue.nami:\n      port: 5433\n");
+        same("from nixpkgs import postgresql\n\nservice postgres {\n\tabout    \"PostgreSQL, the database\"\n\tpackages {\n\t\tpostgresql\n\t}\n\tport     5432\n\trun      `postgres -D {state}/data`\n\tas-root  false\n\texports {\n\t\tPGPORT \"{port}\"\n\t}\n}\n", "about: PostgreSQL, the database\npackages:\n  - postgresql\nport: 5432\nrun: postgres -D {state}/data\nas-root: false\nexports:\n  PGPORT: \"{port}\"\n");
         same("plugin \"Free space\" {\n\tabout \"What's left\"\n\tbar {\n\t\trun   \"df -h /\"\n\t\tevery 60\n\t}\n}\n", "name: Free space\nabout: What's left\nbar:\n  run: df -h /\n  every: 60\n");
-        same("agents {\n\tallow {\n\t\tinstall\n\t\tremove\n\t}\n\tsources      nixpkgs\n\tmax-download \"4 GB\"\n\ttry-first    true\n}\n", "allow:\n  - install\n  - remove\nsources:\n  - nixpkgs\nmax-download: 4 GB\ntry-first: true\n");
-        same("from nixpkgs import jq\n\nsetup work {\n\ttimezone UTC\n\tpackages jq\n}\n", "timezone: UTC\npackages:\n  - jq\n");
-        same("from nixpkgs import {\n\tglib\n\tgtk4\n}\n\npackage app {\n\tversion 1.0\n\trequires glib\n\truntime-requires gtk4\n}\n", "name: app\nversion: \"1.0\"\ndeps:\n  - glib\nruntime-deps:\n  - gtk4\n");
+        same("agents {\n\tallow {\n\t\tinstall\n\t\tremove\n\t}\n\tsources {\n\t\tnixpkgs\n\t}\n\tmax-download \"4 GB\"\n\ttry-first    true\n}\n", "allow:\n  - install\n  - remove\nsources:\n  - nixpkgs\nmax-download: 4 GB\ntry-first: true\n");
+        same("from nixpkgs import jq\n\nsetup work {\n\ttimezone UTC\n\tpackages {\n\t\tjq\n\t}\n}\n", "timezone: UTC\npackages:\n  - jq\n");
+        same("from nixpkgs import {\n\tglib\n\tgtk4\n}\n\npackage app {\n\tversion 1.0\n\trequires {\n\t\tglib\n\t}\n\truntime-requires {\n\t\tgtk4\n\t}\n}\n", "name: app\nversion: \"1.0\"\ndeps:\n  - glib\nruntime-deps:\n  - gtk4\n");
     }
 
     /// A project's service files are imported as packages are; one it says itself isn't.
@@ -1232,18 +1295,18 @@ system laptop {
         let one = yaml("services:\n  - ./services/redis.nami\n");
         assert_eq!(put(text, &one).unwrap(), "from ./services import {\n\tredis as cache\n}\n\nproject shop {\n\tservices {\n\t\tcache\n\t}\n}\n");
         // By its path still, for whoever writes it so.
-        let direct = "project shop {\n\tservices ./services/redis.nami\n}\n";
+        let direct = "project shop {\n\tservices {\n\t\t./services/redis.nami\n\t}\n}\n";
         assert_eq!(from_str(direct).unwrap(), one);
         assert_eq!(put(direct, &one).unwrap(), direct);
         assert_eq!(wrong("from ./services import redis\nproject shop {\n}\n").1, "redis is imported and never used");
         // A computer's are its packages' own, by their names.
-        assert!(from_str("system x {\n\tservices docker.socket\n}\n").is_ok());
+        assert!(from_str("system x {\n\tservices {\n\t\tdocker.socket\n\t}\n}\n").is_ok());
     }
 
     /// Every list of nami's own is a set; another program's is in `[ ]`.
     #[test]
     fn namis_own_lists_are_sets() {
-        let text = "from nixpkgs import {\n\tpython3\n\tgit\n}\n\nuser ada {\n\tpackages {\n\t\tpython3 {\n\t\t\twith {\n\t\t\t\tnumpy\n\t\t\t\trequests\n\t\t\t}\n\t\t}\n\t\tgit {\n\t\t\t~/.gitconfig {\n\t\t\t\talias [\"st\" \"co\"]\n\t\t\t}\n\t\t}\n\t}\n\tservices {\n\t\tweb {\n\t\t\trun \"web\"\n\t\t\tafter network-online.target\n\t\t}\n\t}\n\tnamios {\n\t\tdock {\n\t\t\tpinned {\n\t\t\t\tfirefox\n\t\t\t\torg.gnome.Nautilus\n\t\t\t}\n\t\t}\n\t}\n}\n";
+        let text = "from nixpkgs import {\n\tpython3\n\tgit\n}\n\nuser ada {\n\tpackages {\n\t\tpython3 {\n\t\t\twith {\n\t\t\t\tnumpy\n\t\t\t\trequests\n\t\t\t}\n\t\t}\n\t\tgit {\n\t\t\t~/.gitconfig {\n\t\t\t\talias [\"st\" \"co\"]\n\t\t\t}\n\t\t}\n\t}\n\tservices {\n\t\tweb {\n\t\t\trun \"web\"\n\t\t\tafter {\n\t\t\t\tnetwork-online.target\n\t\t\t}\n\t\t}\n\t}\n\tnamios {\n\t\tdock {\n\t\t\tpinned {\n\t\t\t\tfirefox\n\t\t\t\torg.gnome.Nautilus\n\t\t\t}\n\t\t}\n\t}\n}\n";
         let mut v = yaml("packages:\n  - python3:\n      with: [numpy, requests]\n  - git:\n      ~/.gitconfig:\n        alias: [st, co]\nservices:\n  - web:\n      run: web\n      after: network-online.target\nnamios:\n  dock:\n    pinned: [firefox, org.gnome.Nautilus]\n");
         assert_eq!(put("user ada {\n}\n", &v).unwrap(), text, "one name where several go is a set too");
         normal(&mut v);
@@ -1255,7 +1318,7 @@ system laptop {
         assert_eq!(put(text, &more).unwrap(), text.replacen("\t\t\t\trequests\n", "\t\t\t\trequests\n\t\t\t\tdjango\n", 1));
         assert_eq!(wrong("system x {\n\tboot {\n\t\tkernel-options [\"a\"]\n\t}\n}\n"), (3, "kernel-options takes names".into()));
         // A project's own service: what it runs with is imported too.
-        let own = "from nixpkgs import nodejs\n\nproject shop {\n\tservices {\n\t\tworker {\n\t\t\trun \"node w.js\"\n\t\t\tpackages nodejs\n\t\t}\n\t}\n}\n";
+        let own = "from nixpkgs import nodejs\n\nproject shop {\n\tservices {\n\t\tworker {\n\t\t\trun \"node w.js\"\n\t\t\tpackages {\n\t\t\t\tnodejs\n\t\t\t}\n\t\t}\n\t}\n}\n";
         let v = yaml("services:\n  - worker:\n      run: node w.js\n      packages: [nodejs]\n");
         assert_eq!(from_str(own).unwrap(), v);
         assert_eq!(put("project shop {\n}\n", &v).unwrap(), own);
@@ -1283,8 +1346,8 @@ system laptop {
     #[test]
     fn the_first_import_goes_below_the_files_own_comment() {
         let v = yaml("packages: [jq]\n");
-        assert_eq!(put("// Mine.\n// All of it.\nuser ada {\n}\n", &v).unwrap(), "// Mine.\n// All of it.\nfrom nixpkgs import jq\n\nuser ada {\n\tpackages jq\n}\n");
-        assert_eq!(put("// Mine.\n\nuser ada {\n}\n", &v).unwrap(), "// Mine.\nfrom nixpkgs import jq\n\nuser ada {\n\tpackages jq\n}\n");
+        assert_eq!(put("// Mine.\n// All of it.\nuser ada {\n}\n", &v).unwrap(), "// Mine.\n// All of it.\nfrom nixpkgs import jq\n\nuser ada {\n\tpackages {\n\t\tjq\n\t}\n}\n");
+        assert_eq!(put("// Mine.\n\nuser ada {\n}\n", &v).unwrap(), "// Mine.\nfrom nixpkgs import jq\n\nuser ada {\n\tpackages {\n\t\tjq\n\t}\n}\n");
     }
 
     /// A computer that says no name of its own.
@@ -1322,7 +1385,7 @@ system laptop {
 
     #[test]
     fn a_person_has_groups_and_keys() {
-        let text = "system web {\n\tusers {\n\t\tada {\n\t\t\tadmin   true\n\t\t\tgroups  docker\n\t\t\tssh-key \"ssh-ed25519 AAAA ada\"\n\t\t}\n\t\tsam {\n\t\t\tssh-key {\n\t\t\t\t\"ssh-ed25519 AAAA one\"\n\t\t\t\t\"ssh-ed25519 AAAA two\"\n\t\t\t}\n\t\t}\n\t}\n}\n";
+        let text = "system web {\n\tusers {\n\t\tada {\n\t\t\tadmin   true\n\t\t\tgroups {\n\t\t\t\tdocker\n\t\t\t}\n\t\t\tssh-key \"ssh-ed25519 AAAA ada\"\n\t\t}\n\t\tsam {\n\t\t\tssh-key {\n\t\t\t\t\"ssh-ed25519 AAAA one\"\n\t\t\t\t\"ssh-ed25519 AAAA two\"\n\t\t\t}\n\t\t}\n\t}\n}\n";
         let v = from_str(text).unwrap();
         assert_eq!(v, yaml("hostname: web\nusers:\n  ada:\n    admin: true\n    groups:\n      - docker\n    ssh-key: ssh-ed25519 AAAA ada\n  sam:\n    ssh-key:\n      - ssh-ed25519 AAAA one\n      - ssh-ed25519 AAAA two\n"));
         assert_eq!(put(text, &v).unwrap(), text);

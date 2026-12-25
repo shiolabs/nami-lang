@@ -24,7 +24,7 @@ One rule: a line is a name, with a value or a block after it when it takes one.
 | Written | Means |
 |---|---|
 | `timezone Europe/Copenhagen` | One thing to a line. The word decides what it takes. |
-| `packages { ... }` | A set of names, each once. A set of one needs no `{ }`. |
+| `packages { ... }` | A set of names, each once and on a line of its own. |
 | `firefox`, `python3 3.12`, `git { ... }` | In a set: a name, a name at a version, a name with its own setup. |
 | `"..."` | Text. `\n`, `\t`, `\"` and `\\` are escapes. |
 | `` `...` `` | Text as it is. Long text ends at a backtick on a line of its own, and is indented as that is. |

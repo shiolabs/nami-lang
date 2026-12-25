@@ -40,12 +40,15 @@ system laptop {
             admin true
         }
     }
-    services cups.socket  // printing
+    services {
+        cups.socket  // printing
+    }
 }
 ```
 
 - **One thing to a line.** A name, then its value or a `{ }` block.
 - **Every package is imported**, so you can see where it comes from.
+- **A version goes after the name**, where the package is listed. nami takes the newest one that starts with it, and says which there are if there's none.
 - **A package's settings are in its block.** Here nami writes `/etc/gitconfig` in git's own format.
 - **`//` starts a comment.**
 

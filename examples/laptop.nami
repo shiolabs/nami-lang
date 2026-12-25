@@ -23,5 +23,7 @@ system laptop {
 		miniflux
 		atuin
 	}
-	exclude printing
+	exclude {
+		printing
+	}
 }

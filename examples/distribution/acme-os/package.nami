@@ -23,7 +23,9 @@ package acme-os {
 		acme-greeter
 		acme-desktop
 	}
-	exclude command-line-tools
+	exclude {
+		command-line-tools
+	}
 	files {
 		/etc/issue `
 			Welcome to Acme OS.
