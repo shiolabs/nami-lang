@@ -1,3 +1,10 @@
+from nixpkgs import {
+	hyprland
+	hyprlock
+	gnome-keyring
+}
+from nami import graphical-base
+
 package hyprland-desktop {
 	provides desktop {
 		session      hyprland

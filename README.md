@@ -3,12 +3,18 @@
 What a computer, a person's setup or a package is, in plain words. nami reads it and makes it so.
 
 ```
+from nixpkgs import {
+	firefox
+	python3
+	cups
+}
+
 system laptop {
 	packages {
 		firefox
 		python3 3.12
 	}
-	exclude printing
+	exclude cups
 }
 ```
 
@@ -27,11 +33,23 @@ One rule: a line is a name, with a value or a block after it when it takes one.
 | `` `...` `` | Text as it is. Long text ends at a backtick on a line of its own, and is indented as that is. |
 | `[ ... ]` | A list in another program's settings, where order counts. |
 | `secret "..."` | A sealed secret. |
-| `from ./desktops import hyprland-desktop` | A package from a folder, or from `github.com/owner/name`. `as` gives it another name; several go in `{ }`. |
-| `from flathub import org.gimp.GIMP as gimp` | One from another source: `nixpkgs`, `flathub`, `aur`, `cask`, `formula`, `appstore`, `pypi`, `npm`, `crates`, `go`, `gem`, `dotnet`, `hackage` or `luarocks`. A name with no import is the catalog's, nixpkgs. |
+| `from nixpkgs import firefox` | Where a package comes from. Every package is imported; several go in `{ }`, and `as` gives one another name. |
+| `from flathub import org.gimp.GIMP as gimp` | The other sources: `nami` (nami's own packages), `flathub`, `aur`, `cask`, `formula`, `appstore`, `pypi`, `npm`, `crates`, `go`, `gem`, `dotnet`, `hackage` and `luarocks`. |
+| `from ./desktops import hyprland-desktop` | One from a folder, or from `github.com/owner/name`. |
 | `// ...` | A comment. |
 
-A file holds one `system`, `user` or `package`, or any number of `test`s.
+A file holds one of these, or any number of `test`s:
+
+| Block | Is |
+|---|---|
+| `system` | A computer. |
+| `user` | A person's setup on it. |
+| `package` | A package: how it's built, what it sets up, or both. |
+| `setup` | What several computers or people share. |
+| `project` | A project's tools, tasks and services. |
+| `service` | One service of a project. |
+| `plugin` | A plugin of namiOS's desktop. |
+| `agents` | What AI agents may change without asking. |
 
 ## The words
 
@@ -43,6 +61,7 @@ A file holds one `system`, `user` or `package`, or any number of `test`s.
 | `provides` | A part of the computer a package can be, and what that needs: `provides desktop { session ... lock-command ... }`, `provides login-screen { service ... }`, `provides kernel { package-set ... }`, `provides distribution { id ... name ... }`. |
 | `desktop`, `login-screen`, `kernel` | The one a computer has: a package that provides one. |
 | `requires` | What must be present to build or run it. |
+| `runtime-requires` | What it opens only while it runs, when nami can't find that out itself. |
 | `build`, `install` | The commands that do, if the standard ones don't fit. |
 | `services` | Programs systemd runs in the background. |
 | `files` | Files placed on the system. |

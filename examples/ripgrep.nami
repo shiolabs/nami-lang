@@ -1,3 +1,8 @@
+from nixpkgs import {
+	pkg-config
+	pcre2
+}
+
 package ripgrep {
 	version 16.0.0
 	source  https://github.com/BurntSushi/ripgrep/archive/refs/tags/16.0.0.tar.gz

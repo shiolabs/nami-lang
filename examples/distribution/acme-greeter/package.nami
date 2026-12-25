@@ -1,3 +1,8 @@
+from nixpkgs import {
+	greetd
+	tuigreet
+}
+
 package acme-greeter {
 	provides login-screen {
 		service greetd

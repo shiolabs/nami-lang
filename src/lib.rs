@@ -7,7 +7,7 @@
 //! An import becomes the address nami reads that package by today.
 
 mod edit;
-pub use edit::{bare, name, places, put};
+pub use edit::{bare, name, places, put, quote};
 
 use serde_yaml::value::{Tag, TaggedValue};
 use serde_yaml::{Mapping, Value};
@@ -41,19 +41,30 @@ fn scalar_text(v: &Value) -> Option<String> {
     }
 }
 
-const KINDS: [&str; 4] = ["system", "user", "package", "test"];
+/// The blocks a file has one of (of `test`, any number): a computer, a person on it, a package, a
+/// `setup` that several of those list, a project and a service of one, a plugin of namiOS's
+/// desktop, and what agents may do.
+const KINDS: [&str; 9] = ["system", "user", "package", "setup", "project", "service", "plugin", "agents", "test"];
 /// Words whose block is a set of names. ([`FILE_SETS`] are too, under a file.)
-const SETS: [&str; 9] = ["packages", "exclude", "services", "requires", "setuid", "patches", "cargo-flags", "cmake-flags", "go-flags"];
+const SETS: [&str; 10] = ["packages", "exclude", "services", "requires", "runtime-requires", "setuid", "patches", "cargo-flags", "cmake-flags", "go-flags"];
 const FILE_SETS: [&str; 2] = ["tools", "packages"];
 /// And under a person: the groups they're in, and what a child goes without. (`ssh-key` too, when it's several.)
 const USER_SETS: [&str; 2] = ["groups", "without"];
+/// Words whose names are packages: each is imported, from where it is. (`tools` is a file's.)
+/// An agents file's: what they may do, and from where they may install.
+const AGENT_SETS: [&str; 2] = ["allow", "sources"];
+const PACKAGES: [&str; 9] = ["packages", "exclude", "requires", "runtime-requires", "desktop", "login-screen", "kernel", "extends", "tools"];
 /// Where a package can come from besides a folder and a repository, by the name it's imported
-/// from. (YAML has them in front: `flathub:org.gimp.GIMP`.)
-const SOURCES: [&str; 14] = ["nixpkgs", "flathub", "aur", "cask", "formula", "appstore", "pypi", "npm", "crates", "go", "gem", "dotnet", "hackage", "luarocks"];
+/// from: nami's own, nixpkgs, and the others, which YAML has in front (`flathub:org.gimp.GIMP`).
+const SOURCES: [&str; 15] = ["nami", "nixpkgs", "flathub", "aur", "cask", "formula", "appstore", "pypi", "npm", "crates", "go", "gem", "dotnet", "hackage", "luarocks"];
 /// Words with another name in YAML.
-const YAML: [(&str, &str); 5] = [("exclude", "without"), ("environment", "env"), ("requires", "deps"), ("authentication", "login"), ("build-environment", "build-env")];
+const YAML: [(&str, &str); 6] = [("runtime-requires", "runtime-deps"), ("exclude", "without"), ("environment", "env"), ("requires", "deps"), ("authentication", "login"), ("build-environment", "build-env")];
 /// YAML's names, for whoever writes one here.
-const WAS: [(&str, &str); 7] = [("without", "exclude"), ("env", "environment"), ("deps", "requires"), ("build-deps", "requires"), ("runtime-deps", "requires"), ("login", "authentication"), ("build-env", "build-environment")];
+const WAS: [(&str, &str); 7] = [("without", "exclude"), ("env", "environment"), ("deps", "requires"), ("build-deps", "requires"), ("runtime-deps", "runtime-requires"), ("login", "authentication"), ("build-env", "build-environment")];
+
+/// The blocks that can go without a name: the rules are for every agent, and a computer that says
+/// none keeps the name it has.
+const NAMELESS: [&str; 2] = ["agents", "system"];
 
 /// Whether `text` is in the language: what it says first is one of its blocks or an import.
 /// (In YAML a key ends in `:`, so `system laptop {` is never the start of any.)
@@ -62,6 +73,7 @@ pub fn is(text: &str) -> bool {
     let mut words = first.split_whitespace();
     match (words.next(), words.next()) {
         (Some("from"), Some(_)) => words.next() == Some("import"),
+        (Some(k), Some("{")) => NAMELESS.contains(&k),
         (Some(k), Some(title)) => KINDS.contains(&k) && !title.starts_with(':') && first.ends_with(['{', '}', '"', '`']),
         _ => false,
     }
@@ -463,12 +475,13 @@ fn word(kind: &str, name: &str, n: &Node, line: usize) -> Result<Value, Mistake>
     }
     match (name, n) {
         ("desktop", Node::Rows(_)) => set(name, n, line),
+        _ if kind == "agents" && AGENT_SETS.contains(&name) => set(name, n, line),
         ("version", Node::Word(v)) => Ok(v.as_str().into()),
         ("source", Node::Word(s)) if kind == "package" => {
             let key = if s.starts_with("./") || s.starts_with("../") { "path" } else { "url" };
             Ok(Value::Mapping([(key.into(), Value::from(s.as_str()))].into_iter().collect()))
         }
-        ("environment" | "aliases" | "files" | "users", Node::Rows(rows)) => settings(rows, &|k, n, l| under(&[name], k, n, l)),
+        ("environment" | "aliases" | "exports" | "files" | "users" | "tasks", Node::Rows(rows)) => settings(rows, &|k, n, l| under(&[name], k, n, l)),
         _ => data(n),
     }
 }
@@ -477,10 +490,12 @@ fn word(kind: &str, name: &str, n: &Node, line: usize) -> Result<Value, Mistake>
 fn under(path: &[&str], k: &str, n: &Node, line: usize) -> Result<Value, Mistake> {
     match (path, n) {
         // Each variable is text, whatever it looks like.
-        (["environment" | "aliases"], Node::Text(_) | Node::Tagged(..)) => data(n),
-        (["environment" | "aliases"], _) => Err(hinted(line, format!("{k} needs text"), format!("Put it in quotes: {k} \"{}\"", text(n).unwrap_or("...")))),
+        (["environment" | "aliases" | "exports"], Node::Text(_) | Node::Tagged(..)) => data(n),
+        (["environment" | "aliases" | "exports"], _) => Err(hinted(line, format!("{k} needs text"), format!("Put it in quotes: {k} \"{}\"", text(n).unwrap_or("...")))),
         (["files"], Node::Rows(rows)) => settings(rows, &|o, n, l| under(&["files", k], o, n, l)),
         (["files", _], _) if FILE_SETS.contains(&k) => set(k, n, line),
+        (["tasks"], Node::Rows(rows)) => settings(rows, &|o, n, l| under(&["tasks", k], o, n, l)),
+        (["tasks", _], _) if k == "depends" => set(k, n, line),
         (["users"], Node::Rows(rows)) => settings(rows, &|o, n, l| under(&["users", k], o, n, l)),
         (["users", _], _) if USER_SETS.contains(&k) => set(k, n, line),
         (["users", _], Node::Rows(_)) if k == "ssh-key" => set(k, n, line),
@@ -514,16 +529,18 @@ struct Import {
 struct File {
     imports: Vec<Import>,
     sections: Vec<Section>,
+    /// The packages it names by their address itself, `aur:yay`, with no import.
+    direct: std::collections::HashSet<String>,
 }
 
 fn file(src: &str) -> Result<File, Mistake> {
     let mut r = Reader { tokens: tokens(src)?, at: 0 };
-    let mut out = File { imports: Vec::new(), sections: Vec::new() };
+    let mut out = File { imports: Vec::new(), sections: Vec::new(), direct: Default::default() };
     loop {
         r.skip();
         let (t, line) = r.next();
         let kind = match t {
-            Token::Eof => return Ok(out),
+            Token::Eof => break,
             Token::Word(w) if w == "from" => {
                 let these = import(&mut r, line)?;
                 let end = r.ended();
@@ -536,13 +553,17 @@ fn file(src: &str) -> Result<File, Mistake> {
                 continue;
             }
             Token::Word(w) if KINDS.contains(&w.as_str()) => w,
-            Token::Word(w) => return Err(hinted(line, format!("{w}: a file has blocks named system, user, package or test"), "Each starts as `package hello {`.")),
-            _ => return Err(mistake(line, "a block starts with system, user, package or test")),
+            Token::Word(w) => return Err(hinted(line, format!("{w}: a file has a block named {}", KINDS.join(", ")), "It starts as `package hello {`.")),
+            _ => return Err(mistake(line, format!("a file has a block named {}", KINDS.join(", ")))),
         };
         let title_at = (r.here().from, r.here().to);
-        let title = match r.next().0 {
+        // (Two can go without one.)
+        let title = match r.peek().clone() {
+            Token::Mark('{') if NAMELESS.contains(&&*kind) => String::new(),
+            _ => match r.next().0 {
             Token::Word(s) | Token::Text(s) => s,
             _ => return Err(mistake(line, format!("{kind} needs a name"))),
+            },
         };
         // (nami reads one computer, person or package from a file; the checks have a file of their own.)
         if let Some(first) = out.sections.first().filter(|s| s.kind != kind || kind != "test") {
@@ -559,6 +580,16 @@ fn file(src: &str) -> Result<File, Mistake> {
             return Err(mistake(line, format!("{kind} {title} needs a {{ on its line")));
         }
         out.sections.push(Section { kind, title, body, line, end: r.ended(), title_at });
+    }
+    let mut used = std::collections::HashSet::new();
+    for s in out.sections.iter_mut().filter(|s| s.kind != "test") {
+        if let Node::Rows(rows) = &mut s.body {
+            resolve(&s.kind, rows, &out.imports, &mut used, &mut out.direct)?;
+        }
+    }
+    match out.imports.iter().find(|i| !used.contains(&i.here)) {
+        Some(i) => Err(hinted(i.line, format!("{} is imported and never used", i.here), "List it under packages, or take the import out.")),
+        None => Ok(out),
     }
 }
 
@@ -601,7 +632,6 @@ pub fn from_str(src: &str) -> Result<Value, Mistake> {
         }
         one_list(&mut out);
     }
-    bring(&mut out, &f.imports)?;
     Ok(Value::Mapping(out))
 }
 
@@ -610,6 +640,7 @@ pub fn from_str(src: &str) -> Result<Value, Mistake> {
 fn titled(kind: &str, has: impl Fn(&str) -> bool) -> Option<&'static str> {
     match kind {
         "system" => Some("hostname"),
+        "plugin" => Some("name"),
         "package" if ["source", "install", "build", "patches", "version", "requires"].iter().any(|k| has(k)) => Some("name"),
         _ => None,
     }
@@ -660,7 +691,8 @@ fn split_tests(rows: &[Row]) -> Result<(Vec<(String, &Row)>, Vec<Row>), Mistake>
     Ok((tests, rest))
 }
 
-/// A nami file's text, in either language, as what's wanted of it.
+/// A nami file's text, in either language, as what's wanted of it. (For what reads one apart from
+/// `serde_yaml::from_str`, which reads both too.)
 pub fn read<T: serde::de::DeserializeOwned>(text: &str) -> Result<T, serde_yaml::Error> {
     if !is(text) {
         return serde_yaml::from_str(text);
@@ -668,51 +700,141 @@ pub fn read<T: serde::de::DeserializeOwned>(text: &str) -> Result<T, serde_yaml:
     serde_yaml::from_value(from_str(text).map_err(|m| <serde_yaml::Error as serde::de::Error>::custom(m))?)
 }
 
-/// What a package made ready elsewhere requires, it may also open as it runs, and that can't be
-/// seen in it: it finds all of it. Worked out from the one list, whenever that changes.
-pub fn one_list(package: &mut Mapping) {
-    const READY: &str = "autoPatchelfHook";
-    let runs = package.get("deps").and_then(Value::as_sequence).filter(|all| all.iter().any(|d| d == READY)).map(|all| all.iter().filter(|d| *d != READY).cloned().collect::<Vec<Value>>());
-    match runs {
-        Some(runs) => package.insert("runtime-deps".into(), runs.into()),
-        None => package.shift_remove("runtime-deps"),
-    };
+/// Where a file's secrets are: each `secret "..."`, from its `secret` to the end of its text, by
+/// byte, with its line, how far in the line is, and what it says.
+pub fn secrets(src: &str) -> Result<Vec<(usize, usize, usize, usize, String)>, Mistake> {
+    let starts: Vec<usize> = std::iter::once(0).chain(src.match_indices('\n').map(|(i, _)| i + 1)).collect();
+    let all = tokens(src)?;
+    let mut out = Vec::new();
+    let mut lists = 0;
+    for (i, t) in all.iter().enumerate() {
+        match t.token {
+            Token::Mark('[') => lists += 1,
+            Token::Mark(']') => lists -= 1,
+            _ => {}
+        }
+        // (At the start of a line it's a name, a setting called secret; but in a list a value.)
+        let named = lists == 0 && (i == 0 || matches!(all[i - 1].token, Token::End | Token::Mark('{')));
+        let (Token::Word(w), Some(At { token: Token::Text(said), end, to, .. })) = (&t.token, all.get(i + 1)) else { continue };
+        if w == "secret" && !named {
+            let row = &src[starts[t.line - 1]..];
+            let pad = row.len() - row.trim_start_matches([' ', '\t']).len();
+            out.push((starts[t.line - 1] + t.from, starts[end - 1] + to, t.line, pad, said.clone()));
+        }
+    }
+    Ok(out)
 }
 
-/// Imported names, wherever packages are listed, as the addresses they stand for.
-fn bring(body: &mut Mapping, imports: &[Import]) -> Result<(), Mistake> {
-    let mut used = std::collections::HashSet::new();
-    let mut is = |name: &str| imports.iter().find(|i| i.here == name).map(|i| (used.insert(i.here.clone()), i.address.clone()).1);
-    for part in ["desktop", "login-screen", "kernel"] {
-        if let Some(Value::String(d)) = body.get_mut(part) {
-            if let Some(a) = is(d) {
-                *d = a;
+/// What points the programs of a package made ready elsewhere at their libraries.
+const READY: &str = "autoPatchelfHook";
+
+/// What a package made ready elsewhere requires, it may also open as it runs, and that can't be
+/// seen in it: it finds all of it. Worked out from the one list, whenever that changes. (Another
+/// says those itself: `runtime-requires`.)
+pub fn one_list(package: &mut Mapping) {
+    let runs = package.get("deps").and_then(Value::as_sequence).filter(|all| all.iter().any(|d| d == READY)).map(|all| all.iter().filter(|d| *d != READY).cloned().collect::<Vec<Value>>());
+    if let Some(runs) = runs {
+        package.insert("runtime-deps".into(), runs.into());
+    }
+}
+
+thread_local! {
+    static OURS: std::cell::Cell<Option<fn(&str) -> bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// Which names are nami's own packages: in YAML a name alone is one of those, or else nixpkgs'.
+/// (For this thread; without it, none is.)
+pub fn ours_are(is: fn(&str) -> bool) {
+    OURS.set(Some(is));
+}
+
+fn is_ours(name: &str) -> bool {
+    OURS.get().is_some_and(|is| is(name.split('@').next().unwrap_or(name)))
+}
+
+/// `address` (`nixpkgs:firefox`, `../packages/lint`) as `word` has it in YAML.
+fn in_yaml(kind: &str, word: &str, address: &str) -> String {
+    match address.split_once(':') {
+        // A package's `packages:` have the catalog's by name, and nami's by where they are.
+        Some(("nixpkgs", n)) if word == "packages" && !matches!(kind, "project" | "service") && is_ours(n) => format!("nixpkgs:{n}"),
+        Some(("nixpkgs", n)) => n.to_string(),
+        Some(("nami", n)) if kind == "package" && word == "packages" => format!("nami:{n}"),
+        Some(("nami", n)) if word.ends_with("requires") => format!("../{n}"),
+        Some(("nami", n)) => n.to_string(),
+        _ => address.to_string(),
+    }
+}
+
+/// The address of what YAML has as `name` there.
+fn address_of(kind: &str, word: &str, name: &str) -> String {
+    let theirs = match word {
+        "packages" => matches!(kind, "package" | "project" | "service"),
+        "requires" | "runtime-requires" | "extends" | "tools" => true,
+        _ => false,
+    };
+    if is_addressed(word, name) {
+        name.to_string()
+    } else if !theirs && is_ours(name) {
+        format!("nami:{name}")
+    } else {
+        format!("nixpkgs:{name}")
+    }
+}
+
+/// Whether `name` says itself where it is: a source in front, a folder, a file. (Or is a service,
+/// `exclude cups.service`.)
+fn is_addressed(word: &str, name: &str) -> bool {
+    name.contains(':') || name.starts_with(['.', '/', '~']) || name.contains(".nami") || word == "exclude" && [".service", ".socket", ".timer", ".path", ".target", ".mount"].iter().any(|u| name.ends_with(u))
+}
+
+/// The packages a block names, as YAML has them: each by the import that brought it. `direct`:
+/// those the file names by their address itself.
+fn resolve(kind: &str, rows: &mut [Row], imports: &[Import], used: &mut std::collections::HashSet<String>, direct: &mut std::collections::HashSet<String>) -> Result<(), Mistake> {
+    let mut one = |word: &str, node: &mut Node, line: usize| -> Result<(), Mistake> {
+        let (Node::Word(name) | Node::Text(name)) = node else { return Ok(()) };
+        if let Some(i) = imports.iter().find(|i| i.here == *name) {
+            used.insert(i.here.clone());
+            *node = Node::Word(in_yaml(kind, word, &i.address));
+        } else if is_addressed(word, name) {
+            direct.insert(name.clone());
+        } else {
+            let at = if is_ours(name) && matches!(kind, "system" | "user" | "setup") { "nami" } else { "nixpkgs" };
+            return Err(hinted(line, format!("{name}: where is it from?"), format!("Import it at the top: from {at} import {name}")));
+        }
+        Ok(())
+    };
+    let mut names = |word: &str, r: &mut Row| -> Result<(), Mistake> {
+        match r.values.as_mut_slice() {
+            [Node::Rows(of)] => {
+                for m in of {
+                    // (`cask [ ... ]`: a source's own, by its name.)
+                    let group = matches!(m.values.as_slice(), [Node::List(_)]) && text(&m.name).is_some_and(|n| SOURCES.contains(&n));
+                    if !group {
+                        one(word, &mut m.name, m.line)?;
+                    }
+                }
+                Ok(())
+            }
+            [node] => one(word, node, r.line),
+            _ => Ok(()),
+        }
+    };
+    for r in rows {
+        let word = text(&r.name).unwrap_or_default().to_string();
+        if PACKAGES.contains(&word.as_str()) && word != "tools" {
+            names(&word, r)?;
+        } else if word == "files" {
+            // What makes a file: its `tools`, and the packages it's made from.
+            let [Node::Rows(files)] = r.values.as_mut_slice() else { continue };
+            for f in files {
+                let [Node::Rows(of)] = f.values.as_mut_slice() else { continue };
+                for o in of.iter_mut().filter(|o| text(&o.name).is_some_and(|n| FILE_SETS.contains(&n))) {
+                    names("tools", o)?;
+                }
             }
         }
     }
-    for list in ["packages", "without", "deps", "desktop"] {
-        let Some(Value::Sequence(l)) = body.get_mut(list) else { continue };
-        for x in l {
-            match x {
-                Value::String(s) => {
-                    if let Some(a) = is(s) {
-                        *s = a;
-                    }
-                }
-                Value::Mapping(m) => {
-                    let named = m.iter().next().and_then(|(k, v)| Some((is(k.as_str()?)?, v.clone())));
-                    if let Some((a, v)) = named {
-                        *m = [(a.into(), v)].into_iter().collect();
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-    match imports.iter().find(|i| !used.contains(&i.here)) {
-        Some(i) => Err(hinted(i.line, format!("{} is imported and never used", i.here), "List it under packages, or take the import out.")),
-        None => Ok(()),
-    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -735,6 +857,12 @@ from ./desktops import hyprland-desktop
 from github.com/shiolabs/nami-packages import {
 	miniflux
 	atuin as history
+}
+from nixpkgs import {
+	firefox
+	python3
+	git
+	printing
 }
 
 system laptop {
@@ -775,12 +903,12 @@ system laptop {
 
     #[test]
     fn a_package_has_one_list_of_what_it_requires() {
-        let p = from_str("package bat-bin {\n\tversion 0.27\n\tsource https://example.org/bat.tar.gz\n\trequires {\n\t\tautoPatchelfHook\n\t\tlibgcc.lib\n\t}\n}\n").unwrap();
+        let p = from_str("from nixpkgs import {\n\tautoPatchelfHook\n\tlibgcc.lib\n}\npackage bat-bin {\n\tversion 0.27\n\tsource https://example.org/bat.tar.gz\n\trequires {\n\t\tautoPatchelfHook\n\t\tlibgcc.lib\n\t}\n}\n").unwrap();
         assert_eq!(p, yaml("name: bat-bin\nversion: \"0.27\"\nsource:\n  url: https://example.org/bat.tar.gz\ndeps:\n  - autoPatchelfHook\n  - libgcc.lib\nruntime-deps:\n  - libgcc.lib\n"));
-        let p = from_str("package tool {\n\tsource ./src\n\trequires zlib\n}\n").unwrap();
+        let p = from_str("from nixpkgs import zlib\npackage tool {\n\tsource ./src\n\trequires zlib\n}\n").unwrap();
         assert_eq!(p, yaml("name: tool\nsource:\n  path: ./src\ndeps:\n  - zlib\n"));
         // One that only sets things up is named by its folder, as in YAML.
-        assert_eq!(from_str("package look {\n\tpackages git\n}\n").unwrap(), yaml("packages:\n  - git\n"));
+        assert_eq!(from_str("from nixpkgs import git\npackage look {\n\tpackages git\n}\n").unwrap(), yaml("packages:\n  - git\n"));
     }
 
     #[test]
@@ -794,7 +922,7 @@ system laptop {
 
     #[test]
     fn a_package_provides_a_desktop_and_a_computer_picks_it() {
-        let p = "package hyprland-desktop {\n\tprovides desktop {\n\t\tsession      hyprland\n\t\tlock-command \"hyprlock\"\n\t}\n\tpackages {\n\t\thyprland\n\t}\n}\n";
+        let p = "from nixpkgs import hyprland\n\npackage hyprland-desktop {\n\tprovides desktop {\n\t\tsession      hyprland\n\t\tlock-command \"hyprlock\"\n\t}\n\tpackages {\n\t\thyprland\n\t}\n}\n";
         let v = from_str(p).unwrap();
         assert_eq!(v, yaml("provides:\n  desktop:\n    session: hyprland\n    lock-command: hyprlock\npackages:\n  - hyprland\n"));
         assert_eq!(put(p, &v).unwrap(), p);
@@ -806,8 +934,8 @@ system laptop {
         let v = from_str(c).unwrap();
         assert_eq!(v, yaml("hostname: x\ndesktop: ./desktops/hyprland-desktop\n"));
         assert_eq!(put(c, &v).unwrap(), c);
-        assert_eq!(put(c, &yaml("hostname: x\ndesktop: niri\n")).unwrap(), "\nsystem x {\n\tdesktop niri\n}\n");
-        assert_eq!(from_str("system x {\n\tdesktop {\n\t\ta\n\t\tb\n\t}\n}\n").unwrap()["desktop"], yaml("- a\n- b\n"));
+        assert_eq!(put(c, &yaml("hostname: x\ndesktop: niri\n")).unwrap(), "from nixpkgs import niri\n\nsystem x {\n\tdesktop niri\n}\n");
+        assert_eq!(from_str("from nixpkgs import {\n\ta\n\tb\n}\nsystem x {\n\tdesktop {\n\t\ta\n\t\tb\n\t}\n}\n").unwrap()["desktop"], yaml("- a\n- b\n"));
     }
 
     #[test]
@@ -818,7 +946,7 @@ system laptop {
 
     #[test]
     fn from_every_source() {
-        let text = "// Ada's.\nfrom flathub import org.gimp.GIMP as gimp\nfrom npm import {\n\tprettier\n\t@biomejs/biome as biome\n}\n\nuser ada {\n\tpackages {\n\t\tgit\n\t\tgimp\n\t\tprettier\n\t\tbiome 2.1\n\t\taur:yay  // still read\n\t}\n}\n";
+        let text = "// Ada's.\nfrom flathub import org.gimp.GIMP as gimp\nfrom npm import {\n\tprettier\n\t@biomejs/biome as biome\n}\nfrom nixpkgs import git\n\nuser ada {\n\tpackages {\n\t\tgit\n\t\tgimp\n\t\tprettier\n\t\tbiome 2.1\n\t\taur:yay  // still read\n\t}\n}\n";
         let v = from_str(text).unwrap();
         assert_eq!(v["packages"], yaml("- git\n- flathub:org.gimp.GIMP\n- npm:prettier\n- \"npm:@biomejs/biome\": \"2.1\"\n- aur:yay\n"));
         assert_eq!(put(text, &v).unwrap(), text, "one written with its source in front stays");
@@ -835,16 +963,58 @@ system laptop {
         let t = with(&["flathub:org.inkscape.Inkscape"]);
         assert!(t.contains("from flathub import {\n\torg.gimp.GIMP as gimp\n\torg.inkscape.Inkscape as inkscape\n}\n"), "{t}");
         let t = with(&["github:ada/tools/packages/lint", "go:golang.org/x/tools/gopls"]);
-        assert!(t.contains("\n}\nfrom github.com/ada/tools import lint\nfrom go import golang.org/x/tools/gopls as gopls\n\nuser ada"), "{t}");
+        assert!(t.contains("from nixpkgs import git\nfrom github.com/ada/tools import lint\nfrom go import golang.org/x/tools/gopls as gopls\n\nuser ada"), "{t}");
         // Its name is taken: one that says where it's from.
         let t = with(&["aur:git", "cask:git"]);
         assert!(t.contains("from aur import git as git-aur\nfrom cask import git as git-cask\n"), "{t}");
         // The first import of a file goes over it all.
-        let t = put("user ada {\n\tpackages git\n}\n", &yaml("packages:\n  - git\n  - crates:ripgrep\n")).unwrap();
-        assert_eq!(t, "from crates import ripgrep\n\nuser ada {\n\tpackages {\n\t\tgit\n\t\tripgrep\n\t}\n}\n");
+        let t = put("user ada {\n}\n", &yaml("packages:\n  - git\n  - crates:ripgrep\n")).unwrap();
+        assert_eq!(t, "from nixpkgs import git\nfrom crates import ripgrep\n\nuser ada {\n\tpackages {\n\t\tgit\n\t\tripgrep\n\t}\n}\n");
         // And goes with the last use of what it brought.
-        assert_eq!(put(&t, &yaml("packages:\n  - git\n")).unwrap().trim_start(), "user ada {\n\tpackages {\n\t\tgit\n\t}\n}\n");
+        assert_eq!(put(&t, &yaml("packages:\n  - git\n")).unwrap(), "from nixpkgs import git\n\nuser ada {\n\tpackages {\n\t\tgit\n\t}\n}\n");
+        // Always: a name alone doesn't say where it's from.
+        assert_eq!(wrong("user a {\n\tpackages {\n\t\tfirefox\n\t}\n}\n"), (3, "firefox: where is it from?".into()));
+        assert_eq!(wrong("package a {\n\trequires zlib\n}\n"), (2, "zlib: where is it from?".into()));
         assert_eq!(wrong("from flatub import x\nuser a { }\n"), (1, "flatub isn't somewhere nami imports from".into()));
+    }
+
+    /// nami's own packages are imported from nami, and one of the same name from nixpkgs isn't it.
+    #[test]
+    fn nami_s_own_are_from_nami() {
+        ours_are(|n| ["base", "docker"].contains(&n));
+        let text = "from nami import {\n\tbase\n\tdocker\n}\nfrom nixpkgs import firefox\n\nsystem x {\n\tpackages {\n\t\tbase\n\t\tdocker\n\t\tfirefox\n\t}\n}\n";
+        let v = yaml("hostname: x\npackages:\n  - base\n  - docker\n  - firefox\n");
+        assert_eq!(from_str(text).unwrap(), v);
+        assert_eq!(put("system x {\n}\n", &v).unwrap(), text);
+        assert_eq!(from_str("from nixpkgs import docker\nsystem x {\n\tpackages docker\n}\n").unwrap()["packages"], yaml("- nixpkgs:docker"));
+        // In a package, a name alone in YAML is always nixpkgs'.
+        let text = "from nami import base\nfrom nixpkgs import {\n\tsway\n\tglib.dev\n}\n\npackage desk {\n\tpackages {\n\t\tbase\n\t\tsway\n\t}\n\tfiles {\n\t\t/etc/made {\n\t\t\tscript \"true\"\n\t\t\ttools glib.dev\n\t\t}\n\t}\n}\n";
+        let v = yaml("packages:\n  - nami:base\n  - sway\nfiles:\n  /etc/made:\n    script: \"true\"\n    tools:\n      - glib.dev\n");
+        assert_eq!(from_str(text).unwrap(), v);
+        assert_eq!(put("package desk {\n}\n", &v).unwrap(), text);
+        assert_eq!(wrong("system x {\n\tpackages docker\n}\n").1, "docker: where is it from?");
+        assert_eq!(from_str("system x {\n\tpackages docker\n}\n").unwrap_err().hint.unwrap(), "Import it at the top: from nami import docker");
+        assert!(from_str("system x {\n\texclude cups.service\n}\n").is_ok(), "a service isn't a package");
+    }
+
+    /// The other files nami has, each a block of its own.
+    #[test]
+    fn projects_services_plugins_agents_and_setups() {
+        let same = |text: &str, y: &str| {
+            assert!(is(text), "{text}");
+            let v = from_str(text).unwrap_or_else(|m| panic!("{m}\n{text}"));
+            assert_eq!(v, yaml(y), "{text}");
+            assert_eq!(put(text, &v).unwrap(), text);
+            let start = format!("{}\n}}\n", text.lines().find(|l| l.ends_with('{') && !l.starts_with("from")).unwrap());
+            let made = put(&start, &v).unwrap_or_else(|m| panic!("{m}\n{start}"));
+            assert_eq!(from_str(&made).unwrap(), v, "{made}");
+        };
+        same("from nixpkgs import {\n\trustc\n\tcargo\n}\n\nproject shop {\n\tpackages {\n\t\trustc\n\t\tcargo\n\t}\n\tenvironment {\n\t\tPORT \"8080\"\n\t}\n\ttasks {\n\t\tbuild \"cargo build\"\n\t\tci {\n\t\t\trun     \"cargo test\"\n\t\t\tdepends build\n\t\t}\n\t}\n\tservices {\n\t\tpostgres\n\t\t./services/queue.nami {\n\t\t\tport 5433\n\t\t}\n\t}\n}\n", "packages:\n  - rustc\n  - cargo\nenv:\n  PORT: \"8080\"\ntasks:\n  build: cargo build\n  ci:\n    run: cargo test\n    depends:\n      - build\nservices:\n  - postgres\n  - ./services/queue.nami:\n      port: 5433\n");
+        same("from nixpkgs import postgresql\n\nservice postgres {\n\tabout    \"PostgreSQL, the database\"\n\tpackages postgresql\n\tport     5432\n\trun      `postgres -D {state}/data`\n\tas-root  false\n\texports {\n\t\tPGPORT \"{port}\"\n\t}\n}\n", "about: PostgreSQL, the database\npackages:\n  - postgresql\nport: 5432\nrun: postgres -D {state}/data\nas-root: false\nexports:\n  PGPORT: \"{port}\"\n");
+        same("plugin \"Free space\" {\n\tabout \"What's left\"\n\tbar {\n\t\trun   \"df -h /\"\n\t\tevery 60\n\t}\n}\n", "name: Free space\nabout: What's left\nbar:\n  run: df -h /\n  every: 60\n");
+        same("agents {\n\tallow {\n\t\tinstall\n\t\tremove\n\t}\n\tsources      nixpkgs\n\tmax-download \"4 GB\"\n\ttry-first    true\n}\n", "allow:\n  - install\n  - remove\nsources:\n  - nixpkgs\nmax-download: 4 GB\ntry-first: true\n");
+        same("from nixpkgs import jq\n\nsetup work {\n\ttimezone UTC\n\tpackages jq\n}\n", "timezone: UTC\npackages:\n  - jq\n");
+        same("from nixpkgs import {\n\tglib\n\tgtk4\n}\n\npackage app {\n\tversion 1.0\n\trequires glib\n\truntime-requires gtk4\n}\n", "name: app\nversion: \"1.0\"\ndeps:\n  - glib\nruntime-deps:\n  - gtk4\n");
     }
 
     #[test]
@@ -887,15 +1057,15 @@ system laptop {
 
     #[test]
     fn mistakes_are_on_their_line() {
-        assert_eq!(wrong("system x {\n\tpackages {\n\t\tgit\n\t\tgit\n\t}\n}\n"), (4, "git is in packages twice".into()));
+        assert_eq!(wrong("from nixpkgs import git\nsystem x {\n\tpackages {\n\t\tgit\n\t\tgit\n\t}\n}\n"), (5, "git is in packages twice".into()));
         assert_eq!(wrong("system x {\n\ttimezone UTC\n\ttimezone UTC\n}\n"), (3, "timezone is given twice, first on line 2".into()));
         assert_eq!(wrong("system x {\n\tpackages git vim emacs\n}\n"), (2, "one thing to a line".into()));
         assert_eq!(wrong("system x {\n\tpackages {\n\t\tgit\n"), (2, "this { is never closed".into()));
         assert_eq!(wrong("user a {\n\tenvironment {\n\t\tLEVEL 010\n\t}\n}\n"), (3, "LEVEL needs text".into()));
         assert_eq!(wrong("user a {\n\tenv { A \"b\" }\n}\n"), (2, "env is YAML's word".into()));
-        assert_eq!(wrong("from ./d import vpn\nuser a {\n\tpackages git\n}\n"), (1, "vpn is imported and never used".into()));
+        assert_eq!(wrong("from ./d import vpn\nuser a {\n}\n"), (1, "vpn is imported and never used".into()));
         assert_eq!(wrong("from ./d import *\nuser a { }\n"), (1, "import takes names, not everything".into()));
-        assert_eq!(wrong("user a {\n\tpackages {\n\t\tgit\n\t}\n}\nuser b { }\n"), (6, "this file has a user already".into()));
+        assert_eq!(wrong("user a {\n\thistory 5\n}\nuser b { }\n"), (4, "this file has a user already".into()));
     }
 
     #[test]
@@ -927,8 +1097,8 @@ system laptop {
         packages.retain(|p| p != "github:shiolabs/nami-packages/packages/atuin");
         packages.push("gimp".into());
         let got = put(text, &v).unwrap();
-        // The import goes with the last use of what it brought.
-        let want = text.replace("Europe/Copenhagen", "UTC").replace("	miniflux
+        // An import goes with the last use of what it brought, and comes with the first.
+        let want = text.replace("\tprinting\n}", "\tprinting\n\tgimp\n}").replace("Europe/Copenhagen", "UTC").replace("	miniflux
 	atuin
 }", "	miniflux
 }").replace("		atuin

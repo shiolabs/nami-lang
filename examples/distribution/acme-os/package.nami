@@ -1,4 +1,15 @@
 // Acme OS: a small distribution, on nami's own base.
+from nami import {
+	base
+	graphical-base
+	firewall
+	command-line-tools
+}
+from .. import {
+	acme-greeter
+	acme-desktop
+}
+
 package acme-os {
 	provides distribution {
 		id       acme
@@ -6,11 +17,11 @@ package acme-os {
 		homepage "https://acme.example"
 	}
 	packages {
-		../base
-		../graphical-base
-		../firewall
-		../acme-greeter
-		../acme-desktop
+		base
+		graphical-base
+		firewall
+		acme-greeter
+		acme-desktop
 	}
 	exclude command-line-tools
 	files {
