@@ -1,4 +1,8 @@
 package hyprland-desktop {
+	provides desktop {
+		session      hyprland
+		lock-command "hyprlock"
+	}
 	packages {
 		hyprland
 		hyprlock

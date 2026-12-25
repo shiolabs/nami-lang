@@ -39,6 +39,8 @@ A file holds one `system`, `user` or `package`, or any number of `test`s.
 | `packages` | What is installed. |
 | `exclude` | What isn't, even if a package lists it. |
 | `version`, `source` | A package's release, and where it comes from. |
+| `provides` | A part of the computer a package can be, and what that needs: `provides desktop { session ... lock-command ... }`. |
+| `desktop` | The one a computer has: a package that provides one. |
 | `requires` | What must be present to build or run it. |
 | `build`, `install` | The commands that do, if the standard ones don't fit. |
 | `services` | Programs systemd runs in the background. |
@@ -56,4 +58,4 @@ value instead: only the lines that differ change, and comments, order and layout
 
 ## Not yet
 
-`provides`, and a `test` inside a package. A formatter. Editor support. The words can still change.
+A `test` inside a package. A formatter. Editor support. The words can still change.

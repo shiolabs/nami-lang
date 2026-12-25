@@ -432,6 +432,7 @@ fn word(kind: &str, name: &str, n: &Node, line: usize) -> Result<Value, Mistake>
         return set(name, n, line);
     }
     match (name, n) {
+        ("desktop", Node::Rows(_)) => set(name, n, line),
         ("version", Node::Word(v)) => Ok(v.as_str().into()),
         ("source", Node::Word(s)) if kind == "package" => {
             let key = if s.starts_with("./") || s.starts_with("../") { "path" } else { "url" };
@@ -516,11 +517,26 @@ fn file(src: &str) -> Result<File, Mistake> {
         if out.sections.iter().any(|s| s.title == title) {
             return Err(mistake(line, format!("there's a test {title:?} already")));
         }
-        let body = r.value()?;
+        let mut body = r.value()?;
+        if let Node::Rows(rows) = &mut body {
+            rows.iter_mut().for_each(by_name);
+        }
         if kind != "test" && !matches!(body, Node::Rows(_)) {
             return Err(mistake(line, format!("{kind} {title} needs a {{ on its line")));
         }
         out.sections.push(Section { kind, title, body, line, end: r.ended(), title_at });
+    }
+}
+
+/// `provides desktop { ... }` is `provides { desktop { ... } }`, a level less to read.
+fn by_name(r: &mut Row) {
+    if text(&r.name) == Some("provides") && matches!(r.values.as_slice(), [Node::Word(_), Node::Rows(_)]) {
+        let block = r.values.pop();
+        let name = r.values.pop();
+        if let (Some(name), Some(block)) = (name, block) {
+            let (line, end) = (r.line, r.end);
+            r.values.push(Node::Rows(vec![Row { name, values: vec![block], line, end, name_to: 0, value_from: 0 }]));
+        }
     }
 }
 
@@ -534,8 +550,8 @@ pub fn from_str(src: &str) -> Result<Value, Mistake> {
             continue;
         }
         let Node::Rows(rows) = &s.body else { continue };
-        if let Some(row) = rows.iter().find(|r| matches!(text(&r.name), Some("test" | "provides")) && r.values.len() == 2) {
-            return Err(hinted(row.line, format!("nami doesn't read {} in a {} yet", text(&row.name).unwrap_or_default(), s.kind), "Tests go in a checks.nami next to it."));
+        if let Some(row) = rows.iter().find(|r| text(&r.name) == Some("test") && r.values.len() == 2) {
+            return Err(hinted(row.line, format!("nami doesn't read test in a {} yet", s.kind), "Tests go in a checks.nami next to it."));
         }
         let Value::Mapping(body) = settings(rows, &|name, n, line| word(&s.kind, name, n, line))? else { continue };
         if let Some(key) = titled(&s.kind, |k| body.contains_key(k)) {
@@ -598,7 +614,12 @@ pub fn one_list(package: &mut Mapping) {
 fn bring(body: &mut Mapping, imports: &[Import]) -> Result<(), Mistake> {
     let mut used = std::collections::HashSet::new();
     let mut is = |name: &str| imports.iter().find(|i| i.here == name).map(|i| (used.insert(i.here.clone()), i.address.clone()).1);
-    for list in ["packages", "without", "deps"] {
+    if let Some(Value::String(d)) = body.get_mut("desktop") {
+        if let Some(a) = is(d) {
+            *d = a;
+        }
+    }
+    for list in ["packages", "without", "deps", "desktop"] {
         let Some(Value::Sequence(l)) = body.get_mut(list) else { continue };
         for x in l {
             match x {
@@ -698,6 +719,24 @@ system laptop {
             assert_eq!(p(from).unwrap(), yaml(&format!("packages:\n  - {at}\n")));
         }
         assert!(p("shared").is_err() && p("github.com/ada").is_err() && p("https://github.com/a/b").is_err());
+    }
+
+    #[test]
+    fn a_package_provides_a_desktop_and_a_computer_picks_it() {
+        let p = "package hyprland-desktop {\n\tprovides desktop {\n\t\tsession      hyprland\n\t\tlock-command \"hyprlock\"\n\t}\n\tpackages {\n\t\thyprland\n\t}\n}\n";
+        let v = from_str(p).unwrap();
+        assert_eq!(v, yaml("provides:\n  desktop:\n    session: hyprland\n    lock-command: hyprlock\npackages:\n  - hyprland\n"));
+        assert_eq!(put(p, &v).unwrap(), p);
+        let mut w = v.clone();
+        w["provides"]["desktop"]["session"] = "sway".into();
+        assert_eq!(put(p, &w).unwrap(), p.replace("session      hyprland", "session      \"sway\""));
+        assert_eq!(put("package hyprland-desktop {\n}\n", &v).unwrap(), p.replace("session      hyprland", "session \"hyprland\"").replace("packages {\n\t\thyprland\n\t}", "packages hyprland"));
+        let c = "from ./desktops import hyprland-desktop\n\nsystem x {\n\tdesktop hyprland-desktop\n}\n";
+        let v = from_str(c).unwrap();
+        assert_eq!(v, yaml("hostname: x\ndesktop: ./desktops/hyprland-desktop\n"));
+        assert_eq!(put(c, &v).unwrap(), c);
+        assert_eq!(put(c, &yaml("hostname: x\ndesktop: niri\n")).unwrap(), "\nsystem x {\n\tdesktop niri\n}\n");
+        assert_eq!(from_str("system x {\n\tdesktop {\n\t\ta\n\t\tb\n\t}\n}\n").unwrap()["desktop"], yaml("- a\n- b\n"));
     }
 
     #[test]

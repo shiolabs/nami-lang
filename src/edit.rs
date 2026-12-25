@@ -171,7 +171,8 @@ impl Editor<'_> {
             };
             let Some(node) = r.values.first() else { continue };
             let is = if path.is_empty() { word(kind, k, node, r.line)? } else { under(path, k, node, r.line)? };
-            if self.brought(is.clone()) == *want {
+            let is = if path.is_empty() && k == "desktop" && is.is_string() { self.brought(Value::Sequence(vec![is]))[0].clone() } else { self.brought(is) };
+            if is == *want {
                 continue;
             }
             let inner: Vec<&str> = path.iter().copied().chain([k]).collect();
@@ -321,10 +322,11 @@ impl Editor<'_> {
 
     /// Imports nothing uses any more go, as an unused one is a mistake.
     fn unused(&mut self, want: &Mapping) {
-        let listed: std::collections::HashSet<&str> = ["packages", "without", "deps"]
+        let listed: std::collections::HashSet<&str> = ["packages", "without", "deps", "desktop"]
             .iter()
             .filter_map(|k| want.get(*k)?.as_sequence())
             .flatten()
+            .chain(want.get("desktop"))
             .filter_map(|v| v.as_str().or_else(|| one(v).map(|(k, _)| k)))
             .collect();
         let gone: Vec<&Import> = self.imports.iter().filter(|i| !listed.contains(i.address.as_str())).collect();
@@ -367,8 +369,13 @@ impl Editor<'_> {
     fn setting(&self, kind: &str, path: &[&str], k: &str, v: &Value, pad: &str, was: Option<&Row>) -> Result<Vec<String>, Mistake> {
         let gap = was.filter(|r| r.value_from > r.name_to).map_or(1, |r| r.value_from - r.name_to);
         let head = format!("{pad}{}", name(k));
+        if let (true, [], "provides", Some((what, Value::Mapping(m)))) = (kind == "package", path, k, one(v)) {
+            let mut lines = self.block(m, &["-"], pad)?;
+            lines[0] = format!("{head} {} {}", name(what), lines[0]);
+            return Ok(lines);
+        }
         let lines = match v {
-            Value::Sequence(l) if is_set(path, k) => match l.as_slice() {
+            Value::Sequence(l) if is_set(path, k) || path.is_empty() && !kind.is_empty() && k == "desktop" => match l.as_slice() {
                 [Value::String(x)] if was.is_none_or(|r| !matches!(r.values.first(), Some(Node::Rows(_)))) => vec![name(&self.here(x))],
                 l => {
                     let inner = format!("{pad}{}", self.step);
@@ -387,6 +394,7 @@ impl Editor<'_> {
                 let again = if s.starts_with("./") || s.starts_with("../") { "path" } else { "url" };
                 if one(v).is_some_and(|(k, _)| k == again) && bare(s) { vec![s.to_string()] } else { self.value(v, pad)? }
             }
+            Value::String(s) if path.is_empty() && kind == "system" && k == "desktop" => vec![name(&self.here(s))],
             // nami's own words take plain ones: `timezone Europe/Copenhagen`.
             Value::String(s) if path.is_empty() && !kind.is_empty() && bare(s) && (k == "version" || plain(s).is_string()) => vec![s.clone()],
             Value::Mapping(m) if !m.is_empty() => {

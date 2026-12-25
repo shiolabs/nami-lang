@@ -6,10 +6,10 @@ from github.com/shiolabs/nami-packages import {
 }
 
 system laptop {
+	desktop hyprland-desktop
 	timezone Europe/Copenhagen
 	packages {
 		namios-base
-		hyprland-desktop
 		firefox
 		python3 3.12
 		miniflux
