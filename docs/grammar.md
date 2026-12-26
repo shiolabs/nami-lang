@@ -20,7 +20,7 @@ test      = "test" text ( text | body ) ;
 body      = "{" { line newline } "}" ;
 line      = name [ value [ value ] ] ;    (* two values only for a few words, as provides *)
 value     = word | text | secret | body | list ;
-list      = "[" { value } "]" ;           (* another program's list *)
+list      = "[" { value } "]" ;           (* where order counts *)
 secret    = "secret" text ;
 
 name      = word | text ;

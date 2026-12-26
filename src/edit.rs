@@ -94,7 +94,11 @@ pub fn places(text: &str) -> Result<Vec<(Vec<String>, usize, usize)>, Mistake> {
                 Some(Node::List(items)) => {
                     for (i, x) in items.iter().enumerate() {
                         let mut at = at.clone();
-                        at.push(format!("- {i}"));
+                        // (As convert.rs finds the comments of a list at the top.)
+                        at.push(match super::text(&x.node).filter(|_| path.is_empty() && holds_list(path, k)) {
+                            Some(n) => format!("- {n}"),
+                            None => format!("- {i}"),
+                        });
                         out.push((at.clone(), x.line, x.end));
                         if let Node::Rows(of) = &x.node {
                             rows("", &["-"], &at, of, out);
@@ -244,7 +248,7 @@ impl Editor<'_> {
             match (node, want) {
                 (Node::Rows(rows), Value::Sequence(want)) if many && holds_set(path, k) => self.set(&inner, rows, want, r)?,
                 (Node::Rows(rows), Value::Mapping(want)) if many && !want.is_empty() && !holds_set(path, k) => self.rows(kind, &inner, rows, want, r.line, r.end)?,
-                (Node::List(items), Value::Sequence(want)) if many && !want.is_empty() => self.list(items, want, r)?,
+                (Node::List(items), Value::Sequence(want)) if many && !want.is_empty() => self.list(kind, path, items, want, r)?,
                 _ => {
                     let mut with = self.setting(kind, path, k, want, &self.indent(r.line), Some(r))?;
                     let comment = self.comments[r.end - 1];
@@ -316,16 +320,48 @@ impl Editor<'_> {
         Ok(())
     }
 
-    /// Another program's list, one to a line. (Two on a line are written out anew.)
-    fn list(&mut self, items: &[Item], want: &[Value], of: &Row) -> Result<(), Mistake> {
-        let had: Vec<Value> = items.iter().map(|i| data(&i.node)).collect::<Result<_, _>>()?;
+    /// One place of a list: nami's own has names as they are, another program's its values.
+    fn item(&self, ours: bool, v: &Value, pad: &str) -> Result<Vec<String>, Mistake> {
+        match v.as_str().filter(|_| ours) {
+            Some(s) => Ok(vec![name(s)]),
+            None => self.value(v, pad),
+        }
+    }
+
+    /// A list, one to a line. (Two on a line are written out anew.)
+    fn list(&mut self, kind: &str, path: &[&str], items: &[Item], want: &[Value], of: &Row) -> Result<(), Mistake> {
+        let ours = holds_list(path, text(&of.name).unwrap_or_default());
+        let had: Vec<Value> = items.iter().map(|i| if ours { Ok(text(&i.node).unwrap_or_default().into()) } else { data(&i.node) }).collect::<Result<_, _>>()?;
         let apart = items.windows(2).all(|w| w[0].end < w[1].line) && items.iter().all(|i| i.line > of.line && i.end < of.end);
         let (pairs, new) = matched(&had, want);
         let pad = items.first().map(|r| self.indent(r.line)).unwrap_or_else(|| self.indent(of.line) + &self.step);
         if !apart {
             let k = text(&of.name).unwrap_or_default();
-            let with = self.setting("", &["-"], k, &Value::Sequence(want.to_vec()), &self.indent(of.line), Some(of))?;
+            let with = self.setting(kind, path, k, &Value::Sequence(want.to_vec()), &self.indent(of.line), Some(of))?;
             self.change(of.line, of.end, with);
+            return Ok(());
+        }
+        // Another order: each place's own lines go where it goes now.
+        if !pairs.iter().flatten().copied().chain(new.iter().copied()).eq(want) {
+            let mut left: Vec<Option<&Value>> = had.iter().map(Some).collect();
+            let mut with = Vec::new();
+            for v in want {
+                match left.iter().position(|h| *h == Some(v)) {
+                    Some(i) => {
+                        left[i] = None;
+                        // (With the comments above it.)
+                        let from = if i == 0 { items[0].line - 1 } else { items[i - 1].end };
+                        with.extend(self.lines[from..items[i].end].iter().map(|l| l.to_string()));
+                    }
+                    None => {
+                        let mut lines = self.item(ours, v, &pad)?;
+                        lines[0].insert_str(0, &pad);
+                        with.extend(lines);
+                    }
+                }
+            }
+            let (first, last) = (items[0].line, items[items.len() - 1].end);
+            self.change(first, last, with);
             return Ok(());
         }
         for ((i, to), had) in items.iter().zip(pairs).zip(&had) {
@@ -333,7 +369,7 @@ impl Editor<'_> {
                 None => self.change(i.line, i.end, Vec::new()),
                 Some(to) if to == had => {}
                 Some(to) => {
-                    let mut with = self.value(to, &pad)?;
+                    let mut with = self.item(ours, to, &pad)?;
                     with[0].insert_str(0, &pad);
                     let last = with.len() - 1;
                     with[last].push_str(self.comments[i.end - 1]);
@@ -343,7 +379,7 @@ impl Editor<'_> {
         }
         let mut with = Vec::new();
         for v in new {
-            let mut lines = self.value(v, &pad)?;
+            let mut lines = self.item(ours, v, &pad)?;
             lines[0].insert_str(0, &pad);
             with.extend(lines);
         }
@@ -538,6 +574,7 @@ impl Editor<'_> {
                     out
                 }
             },
+            Value::Sequence(l) if holds_list(path, k) => self.in_order(true, l, pad)?,
             // Text, whatever it looks like.
             Value::Number(_) | Value::Bool(_) if matches!(path, ["environment" | "aliases" | "exports"] | ["services", _, "environment"]) => vec![quote(&scalar_text(v).unwrap_or_default())],
             Value::Mapping(m) if kind == "package" && path.is_empty() && k == "source" && one(v).is_some_and(|(k, _)| k == "url" || k == "path") => {
@@ -552,6 +589,7 @@ impl Editor<'_> {
             Value::String(s) if path.is_empty() && !kind.is_empty() && (PICKS.contains(&k) || k == "extends") => vec![name(&self.here(k, s))],
             // nami's own words take plain ones: `timezone Europe/Copenhagen`.
             Value::String(s) if path.is_empty() && !kind.is_empty() && bare(s) && (k == "version" || plain(s).is_string()) => vec![s.clone()],
+            Value::String(s) if matches!(path, ["packages", _]) && k == "version" && bare(s) => vec![s.clone()],
             Value::Mapping(m) if !m.is_empty() => self.block(m, &inside, pad)?,
             v => self.value(v, pad)?,
         };
@@ -633,22 +671,25 @@ impl Editor<'_> {
             },
             Value::Mapping(m) if m.is_empty() => vec!["{ }".into()],
             Value::Mapping(m) => self.block(m, &["-"], pad)?,
-            Value::Sequence(l) => {
-                let items: Vec<Vec<String>> = l.iter().map(|v| self.value(v, &inner)).collect::<Result<_, _>>()?;
-                let short = format!("[{}]", items.iter().map(|i| i[0].as_str()).collect::<Vec<_>>().join(" "));
-                if items.iter().all(|i| i.len() == 1) && short.len() < 80 {
-                    vec![short]
-                } else {
-                    let mut out = vec!["[".to_string()];
-                    for mut i in items {
-                        i[0].insert_str(0, &inner);
-                        out.extend(i);
-                    }
-                    out.push(format!("{pad}]"));
-                    out
-                }
-            }
+            Value::Sequence(l) => self.in_order(false, l, pad)?,
         })
+    }
+
+    /// A list, on one line when it fits.
+    fn in_order(&self, ours: bool, l: &[Value], pad: &str) -> Result<Vec<String>, Mistake> {
+        let inner = format!("{pad}{}", self.step);
+        let items: Vec<Vec<String>> = l.iter().map(|v| self.item(ours, v, &inner)).collect::<Result<_, _>>()?;
+        let short = format!("[{}]", items.iter().map(|i| i[0].as_str()).collect::<Vec<_>>().join(" "));
+        if items.iter().all(|i| i.len() == 1) && short.len() < 80 {
+            return Ok(vec![short]);
+        }
+        let mut out = vec!["[".to_string()];
+        for mut i in items {
+            i[0].insert_str(0, &inner);
+            out.extend(i);
+        }
+        out.push(format!("{pad}]"));
+        Ok(out)
     }
 }
 

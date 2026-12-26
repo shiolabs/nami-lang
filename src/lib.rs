@@ -46,12 +46,28 @@ fn scalar_text(v: &Value) -> Option<String> {
 /// namiOS's desktop, and what agents may do.
 const KINDS: [&str; 10] = ["system", "user", "package", "setup", "project", "service", "plugin", "theme", "agents", "test"];
 /// Words whose block is a set of names.
-const SETS: [&str; 15] = [
-    "packages", "exclude", "services", "requires", "runtime-requires", "setuid", "patches", "libraries", "name-lookup", "configure-flags", "cargo-flags", "cmake-flags", "go-flags", "make-flags", "meson-flags",
+const SETS: [&str; 7] = ["packages", "exclude", "services", "requires", "runtime-requires", "setuid", "libraries"];
+/// nami's own lists whose order counts, in `[ ]`: text, which may come twice (`--features a --features b`).
+const LISTS: [&[&str]; 15] = [
+    &["patches"],
+    &["name-lookup"],
+    &["configure-flags"],
+    &["cargo-flags"],
+    &["cmake-flags"],
+    &["go-flags"],
+    &["make-flags"],
+    &["meson-flags"],
+    &["boot", "kernel-options"],
+    &["namios", "dock", "pinned"],
+    &["namios", "launcher", "favourites"],
+    &["namios", "keyboard", "layouts"],
+    &["namios", "controls", "order"],
+    &["namios", "widgets", "cities"],
+    &["namios", "bar", "order"],
 ];
 /// And further in, by where they are (`*`: whichever name): every list of nami's own. A list in
 /// another program's settings is in `[ ]`.
-const INNER_SETS: [&[&str]; 35] = [
+const INNER_SETS: [&[&str]; 29] = [
     &["packages", "*", "with"],
     &["services", "*", "packages"],
     &["services", "*", "after"],
@@ -68,7 +84,6 @@ const INNER_SETS: [&[&str]; 35] = [
     &["boot", "microcode"],
     &["boot", "initrd-programs"],
     &["boot", "initrd-modules"],
-    &["boot", "kernel-options"],
     &["drivers", "firmware"],
     &["drivers", "graphics"],
     &["drivers", "graphics-32bit"],
@@ -79,14 +94,9 @@ const INNER_SETS: [&[&str]; 35] = [
     &["bundle", "sandbox", "devices"],
     &["namios", "startup"],
     &["namios", "plugins"],
-    &["namios", "dock", "pinned"],
     &["namios", "notifications", "off"],
-    &["namios", "keyboard", "layouts"],
     &["namios", "backups", "leave-out"],
-    &["namios", "controls", "order"],
     &["namios", "controls", "off"],
-    &["namios", "widgets", "cities"],
-    &["namios", "bar", "order"],
 ];
 const FILE_SETS: [&str; 2] = ["tools", "packages"];
 /// An agents file's: what they may do, and from where they may install.
@@ -108,6 +118,11 @@ fn holds_set(path: &[&str], k: &str) -> bool {
     }
 }
 
+/// Whether `k`, in the block at `path`, is a list of nami's own whose order counts.
+fn holds_list(path: &[&str], k: &str) -> bool {
+    LISTS.iter().any(|at| at.split_last().is_some_and(|(last, of)| *last == k && of == path))
+}
+
 /// One name where nami also takes several (`after: network.target`), as the set it is here.
 pub fn normal(v: &mut Value) {
     fn go(v: &mut Value, path: &mut Vec<String>) {
@@ -118,7 +133,7 @@ pub fn normal(v: &mut Value) {
                     let k = if path.is_empty() { word_of(k) } else { k };
                     let at: Vec<&str> = path.iter().map(String::as_str).collect();
                     // (A person's one key is written as text.)
-                    if !path.is_empty() && k != "ssh-key" && v.is_string() && holds_set(&at, k) {
+                    if !path.is_empty() && k != "ssh-key" && v.is_string() && (holds_set(&at, k) || holds_list(&at, k)) {
                         *v = Value::Sequence(vec![std::mem::take(v)]);
                     }
                     path.push(k.to_string());
@@ -147,7 +162,7 @@ pub fn normal(v: &mut Value) {
 
 /// A package's name or address, and the version after its `@`. (`npm:@scope/tool` has none; a
 /// repository's `@ref`, and a folder's name, are something else.)
-fn versioned(s: &str) -> Option<(&str, &str)> {
+pub fn versioned(s: &str) -> Option<(&str, &str)> {
     let source = s.split_once(':').is_none_or(|(from, _)| SOURCES.contains(&from));
     s.rsplit_once('@').filter(|(n, v)| source && !n.is_empty() && !n.ends_with([':', '/']) && !n.starts_with(['.', '/', '~']) && !v.is_empty() && !v.contains(['/', ':', '#']))
 }
@@ -562,6 +577,10 @@ fn plain(w: &str) -> Value {
 
 fn data(n: &Node) -> Result<Value, Mistake> {
     Ok(match n {
+        // (1.10 the number is 1.1: whichever was meant is said, never one taken for the other.)
+        Node::Word(w) if plain(w).is_f64() && w.contains('.') && w.ends_with('0') && !w.ends_with(".0") => {
+            return Err(Mistake { hint: Some(format!("As text it's \"{w}\", and as a number {}.", w.trim_end_matches('0'))), ..mistake(0, format!("{w} is a number that ends in 0, which would be lost")) });
+        }
         Node::Word(w) => plain(w),
         Node::Text(s) => Value::String(s.clone()),
         Node::Tagged(t, s) => Value::Tagged(Box::new(TaggedValue { tag: Tag::new(t.clone()), value: Value::String(s.clone()) })),
@@ -587,7 +606,7 @@ fn settings(rows: &[Row], read: Reads) -> Result<Value, Mistake> {
         let name = text(&r.name).unwrap_or_default();
         let value = match r.values.as_slice() {
             [] => return Err(mistake(r.line, format!("{name} has no value"))),
-            [v] => read(name, v, r.line)?,
+            [v] => read(name, v, r.line).map_err(|m| if m.line == 0 { Mistake { line: r.line, ..m } } else { m })?,
             _ => return Err(hinted(r.line, format!("{name} takes one value"), "Several go in { }, one to a line.")),
         };
         if let Some(first) = lines.insert(name.to_string(), r.line) {
@@ -640,12 +659,30 @@ fn member(path: &[&str], r: &Row) -> Result<Value, Mistake> {
     })
 }
 
+/// The list called `word`, in the order it's written.
+fn ordered(word: &str, n: &Node, line: usize) -> Result<Value, Mistake> {
+    let wrong = |hint: String| hinted(line, format!("{word} is a list, in [ ]: its order counts"), hint);
+    match n {
+        Node::List(items) => items
+            .iter()
+            .map(|i| text(&i.node).map(Value::from).ok_or_else(|| mistake(i.line, format!("{word} has a name or text at each place"))))
+            .collect::<Result<_, _>>()
+            .map(Value::Sequence),
+        Node::Word(w) => Err(wrong(format!("Write {word} [{w}]."))),
+        Node::Text(t) => Err(wrong(format!("Write {word} [{}].", edit::quote(t)))),
+        _ => Err(wrong(format!("Write {word} [ ... ], not {{ ... }}."))),
+    }
+}
+
 fn word(kind: &str, name: &str, n: &Node, line: usize) -> Result<Value, Mistake> {
     if let Some((_, now)) = WAS.iter().find(|(was, _)| *was == name) {
         return Err(hinted(line, format!("{name} is YAML's word"), format!("Here it's {now}.")));
     }
     if SETS.contains(&name) {
         return set(&[name], n, line);
+    }
+    if holds_list(&[], name) {
+        return ordered(name, n, line);
     }
     match (name, n) {
         ("desktop", Node::Rows(_)) => set(&[name], n, line),
@@ -672,10 +709,13 @@ fn under(path: &[&str], k: &str, n: &Node, line: usize) -> Result<Value, Mistake
         (["users", _], Node::Word(_) | Node::Text(_)) if k == "ssh-key" => data(n),
         // (An octal number, never the number 755.)
         (["files", _], Node::Word(m)) if k == "mode" => Ok(m.as_str().into()),
+        // (3.10 is no 3.1.)
+        (["packages", _], Node::Word(v)) if k == "version" => Ok(v.as_str().into()),
         _ => {
             let inner: Vec<&str> = path.iter().copied().chain([k]).collect();
             match n {
                 _ if holds_set(path, k) => set(&inner, n, line),
+                _ if holds_list(path, k) => ordered(k, n, line),
                 Node::Rows(rows) => settings(rows, &|k, n, l| under(&inner, k, n, l)),
                 _ => data(n),
             }
@@ -959,6 +999,18 @@ fn in_yaml(kind: &str, title: &str, word: &str, address: &str) -> String {
         Some(("nami", n)) => n.to_string(),
         _ => address.to_string(),
     }
+}
+
+/// The package `name` as the file `text` reads it in its lists: `nixpkgs:gimp` and `gimp` are one
+/// there, by its import. (nixpkgs' docker without its setup stays said, but for one person's file,
+/// which has no setup of it.)
+#[allow(dead_code)] // (nami's edits ask.)
+pub fn named_in(text: &str, name: &str) -> String {
+    let (kind, title) = file(text).ok().and_then(|f| f.sections.into_iter().next().map(|s| (s.kind, s.title))).unwrap_or_default();
+    if kind != "user" && alone(&kind, &title, "packages", name).is_some() {
+        return name.to_string();
+    }
+    in_yaml(&kind, &title, "packages", &address_of(&kind, "packages", name))
 }
 
 /// Whether what's in `word` is imported: packages, and the files a project's services are.
@@ -1250,10 +1302,34 @@ system laptop {
             assert!(m.hint.unwrap().ends_with(says));
         }
         assert_eq!(wrong("from nixpkgs import jq git\nuser a { }\n"), (1, "one name to a line".into()));
+        let block = "from nixpkgs import python3\n\nuser ada {\n\tpackages {\n\t\tpython3 {\n\t\t\tversion 3.10\n\t\t}\n\t}\n}\n";
+        let v = yaml("packages:\n  - python3:\n      version: \"3.10\"\n");
+        assert_eq!((from_str(block).unwrap(), put("user ada {\n}\n", &v).unwrap()), (v, block.to_string()));
         let one = "from nixpkgs import syncthing\n\npackage mine {\n\textends syncthing 2.1\n}\n";
         assert_eq!(from_str(one).unwrap()["extends"], "syncthing@2.1");
         assert_eq!(put("package mine {\n}\n", &yaml("extends: syncthing@2.1\n")).unwrap(), one);
         assert_eq!(put(one, &yaml("extends: syncthing@2.2\n")).unwrap(), one.replace("2.1", "2.2"));
+        // In another program's settings, a number that isn't what's written is a mistake.
+        let app = |v: &str| from_str(&format!("user a {{\n\tfiles {{\n\t\t~/x.json {{\n\t\t\tv {v}\n\t\t}}\n\t}}\n}}\n"));
+        assert_eq!((app("1.10").unwrap_err().line, app("[1.5 1.10]").is_err()), (4, true));
+        assert!(app("1.5").is_ok() && app("1.0").is_ok() && app("\"1.10\"").is_ok() && app("100").is_ok());
+        // nami's own lists are in [ ]: in order, twice when it's said twice, each as it's written.
+        let flags = |v: &str| from_str(&format!("package p {{\n\tcargo-flags {v}\n}}\n"));
+        let v = flags("[\"--features\" a \"--features\" 1.10]").unwrap();
+        assert_eq!(serde_json::to_string(&v["cargo-flags"]).unwrap(), r#"["--features","a","--features","1.10"]"#);
+        assert!(flags("{\n\t\ta\n\t}").unwrap_err().hint.unwrap().contains("[ ... ]"));
+        assert_eq!(flags("a").unwrap_err().hint.unwrap(), "Write cargo-flags [a].");
+        let dock = "system {\n\tnamios {\n\t\tdock {\n\t\t\tpinned [\n\t\t\t\tfirefox  // first\n\t\t\t\tfiles\n\t\t\t]\n\t\t}\n\t}\n}\n";
+        let mut v = from_str(dock).unwrap();
+        for want in [vec!["firefox", "files", "terminal"], vec!["files", "firefox"], vec!["files"], vec![]] {
+            v["namios"]["dock"]["pinned"] = Value::Sequence(want.iter().map(|s| Value::from(*s)).collect());
+            let text = put(dock, &v).unwrap();
+            assert_eq!(from_str(&text).unwrap(), v, "{text}");
+        }
+        v["namios"]["dock"]["pinned"] = Value::Sequence(["firefox", "files", "terminal"].iter().map(|s| Value::from(*s)).collect());
+        assert_eq!(put(dock, &v).unwrap(), dock.replace("files\n", "files\n\t\t\t\tterminal\n"));
+        v["namios"]["dock"]["pinned"] = Value::Sequence(["files", "firefox"].iter().map(|s| Value::from(*s)).collect());
+        assert_eq!(put(dock, &v).unwrap(), dock.replace("firefox  // first\n\t\t\t\tfiles\n", "files\n\t\t\t\tfirefox  // first\n"));
         // A set has one way to be written too.
         assert_eq!(wrong("from nixpkgs import jq\nuser a {\n\tpackages jq\n}\n"), (3, "packages takes names in { }, one to a line".into()));
     }
@@ -1306,7 +1382,7 @@ system laptop {
     /// Every list of nami's own is a set; another program's is in `[ ]`.
     #[test]
     fn namis_own_lists_are_sets() {
-        let text = "from nixpkgs import {\n\tpython3\n\tgit\n}\n\nuser ada {\n\tpackages {\n\t\tpython3 {\n\t\t\twith {\n\t\t\t\tnumpy\n\t\t\t\trequests\n\t\t\t}\n\t\t}\n\t\tgit {\n\t\t\t~/.gitconfig {\n\t\t\t\talias [\"st\" \"co\"]\n\t\t\t}\n\t\t}\n\t}\n\tservices {\n\t\tweb {\n\t\t\trun \"web\"\n\t\t\tafter {\n\t\t\t\tnetwork-online.target\n\t\t\t}\n\t\t}\n\t}\n\tnamios {\n\t\tdock {\n\t\t\tpinned {\n\t\t\t\tfirefox\n\t\t\t\torg.gnome.Nautilus\n\t\t\t}\n\t\t}\n\t}\n}\n";
+        let text = "from nixpkgs import {\n\tpython3\n\tgit\n}\n\nuser ada {\n\tpackages {\n\t\tpython3 {\n\t\t\twith {\n\t\t\t\tnumpy\n\t\t\t\trequests\n\t\t\t}\n\t\t}\n\t\tgit {\n\t\t\t~/.gitconfig {\n\t\t\t\talias [\"st\" \"co\"]\n\t\t\t}\n\t\t}\n\t}\n\tservices {\n\t\tweb {\n\t\t\trun \"web\"\n\t\t\tafter {\n\t\t\t\tnetwork-online.target\n\t\t\t}\n\t\t}\n\t}\n\tnamios {\n\t\tdock {\n\t\t\tpinned [firefox org.gnome.Nautilus]\n\t\t}\n\t}\n}\n";
         let mut v = yaml("packages:\n  - python3:\n      with: [numpy, requests]\n  - git:\n      ~/.gitconfig:\n        alias: [st, co]\nservices:\n  - web:\n      run: web\n      after: network-online.target\nnamios:\n  dock:\n    pinned: [firefox, org.gnome.Nautilus]\n");
         assert_eq!(put("user ada {\n}\n", &v).unwrap(), text, "one name where several go is a set too");
         normal(&mut v);
@@ -1316,7 +1392,8 @@ system laptop {
         let mut more = v.clone();
         more["packages"][0]["python3"]["with"].as_sequence_mut().unwrap().push("django".into());
         assert_eq!(put(text, &more).unwrap(), text.replacen("\t\t\t\trequests\n", "\t\t\t\trequests\n\t\t\t\tdjango\n", 1));
-        assert_eq!(wrong("system x {\n\tboot {\n\t\tkernel-options [\"a\"]\n\t}\n}\n"), (3, "kernel-options takes names".into()));
+        assert_eq!(wrong("system x {\n\tboot {\n\t\tinitrd-modules [\"a\"]\n\t}\n}\n"), (3, "initrd-modules takes names".into()));
+        assert_eq!(wrong("system x {\n\tboot {\n\t\tkernel-options {\n\t\t\ta\n\t\t}\n\t}\n}\n"), (3, "kernel-options is a list, in [ ]: its order counts".into()));
         // A project's own service: what it runs with is imported too.
         let own = "from nixpkgs import nodejs\n\nproject shop {\n\tservices {\n\t\tworker {\n\t\t\trun \"node w.js\"\n\t\t\tpackages {\n\t\t\t\tnodejs\n\t\t\t}\n\t\t}\n\t}\n}\n";
         let v = yaml("services:\n  - worker:\n      run: node w.js\n      packages: [nodejs]\n");
