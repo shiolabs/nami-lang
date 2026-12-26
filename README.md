@@ -18,32 +18,24 @@ A declarative language for packages, systems and projects. Used by [nami](https:
 
 ```hcl
 from nixpkgs import {
-    firefox
-    python3
-    git
+  firefox
+  python3
 }
 
 system laptop {
-    timezone Europe/Copenhagen
-    packages {
-        firefox
-        python3 3.12
-        git {
-            /etc/gitconfig {
-                init {
-                    defaultBranch "main"
-                }
-            }
-        }
+  timezone Europe/Copenhagen
+  packages {
+    firefox
+    python3 3.12
+  }
+  users {
+    ada {
+      admin true
     }
-    users {
-        ada {
-            admin true
-        }
-    }
-    services {
-        cups.socket  // printing
-    }
+  }
+  services {
+    cups.socket
+  }
 }
 ```
 
