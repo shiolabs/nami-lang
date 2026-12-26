@@ -6,6 +6,8 @@
 //! block is a set (`packages`) or settings is the word's to say, never a guess from what's in it.
 //! An import becomes the address nami reads that package by today.
 
+mod all;
+pub use all::in_text as mistakes;
 mod edit;
 pub use edit::{bare, name, places, put, quote};
 
@@ -160,10 +162,13 @@ pub fn normal(v: &mut Value) {
     go(v, &mut Vec::new());
 }
 
+/// Homebrew's: what's after an `@` is part of the name (`temurin@21` and `temurin` are two casks).
+const AT_IN_NAMES: [&str; 2] = ["cask", "formula"];
+
 /// A package's name or address, and the version after its `@`. (`npm:@scope/tool` has none; a
-/// repository's `@ref`, and a folder's name, are something else.)
+/// repository's `@ref`, a folder's name and Homebrew's names are something else.)
 pub fn versioned(s: &str) -> Option<(&str, &str)> {
-    let source = s.split_once(':').is_none_or(|(from, _)| SOURCES.contains(&from));
+    let source = s.split_once(':').is_none_or(|(from, _)| SOURCES.contains(&from) && !AT_IN_NAMES.contains(&from));
     s.rsplit_once('@').filter(|(n, v)| source && !n.is_empty() && !n.ends_with([':', '/']) && !n.starts_with(['.', '/', '~']) && !v.is_empty() && !v.contains(['/', ':', '#']))
 }
 
@@ -498,7 +503,9 @@ pub fn import_of(address: &str) -> Option<(String, String, String)> {
     }
     // org.gimp.GIMP is gimp; @scope/tool@3, golang.org/x/tools/gopls and owner/tap/app their last part.
     let last = name.rsplit('/').next().unwrap_or(name);
-    let last = last.split('@').next().unwrap_or(last);
+    // (Homebrew's temurin@21 is temurin-21.)
+    let last = if AT_IN_NAMES.contains(&from.as_str()) { last.replace('@', "-") } else { last.split('@').next().unwrap_or(last).to_string() };
+    let last = last.as_str();
     let here = if from == "flathub" { last.rsplit('.').next().unwrap_or(last).to_lowercase() } else { last.to_string() };
     Some((from, name.to_string(), if bare(&here) { here } else { name.to_string() }))
 }
@@ -535,7 +542,7 @@ fn import(r: &mut Reader, line: usize) -> Result<Vec<(String, String, usize)>, M
         };
         // (One place for a version, whichever name it goes with.)
         let version = |name: &str, v: &str| hinted(at, "an import has no version", format!("It goes where the package is listed: {name} {v}"));
-        if let Some((n, v)) = versioned(&name) {
+        if let Some((n, v)) = versioned(&name).filter(|_| !AT_IN_NAMES.contains(&source.as_str())) {
             return Err(version(n.rsplit('/').next().unwrap_or(n), v));
         }
         let mut here = name.clone();
@@ -972,6 +979,11 @@ fn is_ours(name: &str) -> bool {
     OURS.get().is_some_and(|(is, ..)| is(name.split('@').next().unwrap_or(name)))
 }
 
+/// Whether nixpkgs has it (nothing said: it has).
+fn in_nixpkgs(name: &str) -> bool {
+    OURS.get().is_none_or(|(.., is)| is(name.split('@').next().unwrap_or(name)))
+}
+
 /// Whether nami has the setup of nixpkgs' `name`, which comes with it.
 fn is_set_up(name: &str) -> bool {
     OURS.get().is_some_and(|(_, sets_up, _)| sets_up(name.split('@').next().unwrap_or(name)))
@@ -1004,7 +1016,6 @@ fn in_yaml(kind: &str, title: &str, word: &str, address: &str) -> String {
 /// The package `name` as the file `text` reads it in its lists: `nixpkgs:gimp` and `gimp` are one
 /// there, by its import. (nixpkgs' docker without its setup stays said, but for one person's file,
 /// which has no setup of it.)
-#[allow(dead_code)] // (nami's edits ask.)
 pub fn named_in(text: &str, name: &str) -> String {
     let (kind, title) = file(text).ok().and_then(|f| f.sections.into_iter().next().map(|s| (s.kind, s.title))).unwrap_or_default();
     if kind != "user" && alone(&kind, &title, "packages", name).is_some() {
@@ -1063,7 +1074,7 @@ fn resolve(kind: &str, title: &str, loose: bool, rows: &mut [Row], imports: &[Im
         } else if loose {
             // (Said by the file: the whole computer in one, which nami writes and nobody edits.)
         } else {
-            let at = if OURS.get().is_some_and(|(.., in_nixpkgs)| !in_nixpkgs(name)) && matches!(kind, "system" | "user" | "setup") { "nami" } else { "nixpkgs" };
+            let at = if !in_nixpkgs(name) && matches!(kind, "system" | "user" | "setup") { "nami" } else { "nixpkgs" };
             return Err(hinted(line, format!("{name}: where is it from?"), format!("Import it at the top: from {at} import {name}")));
         }
         Ok(())

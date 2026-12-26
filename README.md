@@ -53,12 +53,13 @@ No variables, conditions, loops or functions. No evaluation step.
 Syntax, names and types are checked before anything is applied:
 
 ```txt
-user.nami:3: ripgrep: where is it from?
-  Import it at the top: from nixpkgs import ripgrep
-
-system.nami:4: timezone takes one value
-  Several go in { }, one to a line.
+user.nami:2:3: git is imported and never used
+  List it under packages, or take the import out.
+user.nami:8:5: rg: where is it from?
+  Import it at the top: from nixpkgs import rg
 ```
+
+Every mistake in a file is reported in one run, with its line and column.
 
 ## Command line
 
@@ -80,6 +81,7 @@ cargo add --git https://github.com/shiolabs/nami-lang
 let mut setup = nami_lang::from_str(&text)?;   // parse to a value
 setup["timezone"] = "UTC".into();
 let text = nami_lang::put(&text, &setup)?;     // write the change back
+let found = nami_lang::mistakes(&text);         // every mistake, with line and column
 ```
 
 `put` rewrites only the lines that differ. Comments, order and layout are preserved.
