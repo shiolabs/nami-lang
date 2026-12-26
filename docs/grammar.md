@@ -1,6 +1,6 @@
 # Grammar
 
-The rules nami reads a file by. What each word means is in [The language](language.md).
+The keywords are defined in [The language](language.md).
 
 ```ebnf
 file      = { import | block | test } ;
@@ -26,13 +26,13 @@ secret    = "secret" text ;
 name      = word | text ;
 word      = a run of characters without spaces, { } [ ] " or ` ;
 text      = '"' characters '"'            (* \n \t \e \" \\ \u{...} are escapes *)
-          | "`" characters "`"            (* as it is, on one line *)
-          | "`" newline lines "`" ;       (* as it is, to a ` on a line of its own *)
+          | "`" characters "`"            (* unchanged, on one line *)
+          | "`" newline lines "`" ;       (* unchanged, to a ` on a line of its own *)
 comment   = "//" to the end of the line ;
 ```
 
-- **A new line ends a line.** There are no commas or semicolons.
-- **A file has one block**, or any number of tests.
-- **A name is imported or an error.** So is an import nothing uses.
-- **Text over several lines** is indented as far as the backtick that ends it. That much is left out of the text.
-- **`true`, `false` and numbers** are what they look like. In quotes they're text.
+- A newline terminates a statement. There are no commas or semicolons.
+- A file has one block, or any number of tests.
+- An undefined name is an error. So is an unused import.
+- A multi-line raw string is dedented by the indentation of its closing backtick.
+- `true`, `false` and numbers are literals. Quoted, they are strings.

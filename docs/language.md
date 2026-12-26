@@ -1,163 +1,239 @@
 # The language
 
-What a file can say. The [grammar](grammar.md) is a page of its own.
+The nami language is a declarative language for packages, systems and projects. Files end in `.nami`.
 
 ```hcl
+// ~/.config/nami/user.nami
 from nixpkgs import {
     firefox
-    python3
+    nodejs
+    git
 }
+from aur import spotify
 
-system laptop {
-    timezone Europe/Copenhagen
+user ada {
     packages {
         firefox
-        python3 3.12
+        nodejs 22
+        spotify
+        git {
+            ~/.gitconfig {
+                user {
+                    name "Ada Lovelace"
+                }
+            }
+        }
+    }
+    environment {
+        EDITOR "nvim"
     }
 }
 ```
 
-## Reading it
+The language has no variables, functions, conditions or loops, and no evaluation step.
 
-One rule: a line is a name, with a value or a block after it when it takes one.
+## Syntax
 
-| Written | Means |
+| Form | Syntax |
 |---|---|
-| `timezone Europe/Copenhagen` | One thing to a line. The word decides what it takes. |
-| `packages { ... }` | A set of names, each once and on a line of its own. |
-| `firefox`, `python3 3.12`, `git { ... }` | In a set: a name, a name at a version, a name with its own setup. |
-| `"..."` | Text. `\n`, `\t`, `\"` and `\\` are escapes. |
-| `` `...` `` | Text as it is. Long text ends at a backtick on a line of its own, and is indented as that is. |
-| `[ ... ]` | A list, where order counts and a value can come twice: `cargo-flags ["--features" "pcre2"]`. |
-| `true`, `false`, `none`, `22`, `1.5` | Yes, no, nothing and numbers. In quotes they're text. `1.10` in another program's settings is a mistake, since as a number it's 1.1: write `"1.10"` or `1.1`. |
-| `secret "..."` | A sealed secret. |
-| `gvariant "..."` | In `settings`: a value in GVariant's own notation, for a type the others can't say. |
-| `from nixpkgs import firefox` | Where a package comes from. Every package is imported; several go in `{ }`, and `as` gives one another name. |
-| `from flathub import org.gimp.GIMP as gimp` | The other sources: `nami` (what only nami has), `flathub`, `aur`, `cask`, `formula`, `appstore`, `pypi`, `npm`, `crates`, `go`, `gem`, `dotnet`, `hackage` and `luarocks`. |
-| `from ./desktops import hyprland-desktop` | One from a folder, or from `github.com/owner/name`. |
-| `from nami import postgres` | In a project's `services`: a service nami has. From a file of yours: `from ./services import postgres`. One the project says itself, `web { run ... }`, needs no import. |
-| `// ...` | A comment. |
+| Statement | A name, then a value or a block. One per line. No separators. |
+| Block | `{ }`. Contains statements. |
+| Set | `{ }`. Unordered names, each unique, one per line. |
+| List | `[ ]`. Ordered, duplicates allowed: `cargo-flags ["--features" "pcre2"]`. |
+| String | `"..."`, with the escapes `\n`, `\t`, `\"` and `\\`. |
+| Raw string | Backticks. No escapes. Over several lines, the closing backtick has its own line, and its indentation is removed from every line. |
+| Bare word | A string without quotes, where the keyword defines the type: `timezone Europe/Copenhagen`. |
+| Literal | `true`, `false`, `none` and numbers. Quoted, they are strings. In a program's settings, `1.10` is an error, because as a number it equals 1.1: write `"1.10"` or `1.1`. |
+| Comment | `//` to the end of the line. |
+| Secret | `secret "..."`, a [sealed secret](https://namios.dev/docs/nami/secrets). |
+| GVariant | `gvariant "..."`, in `settings`: a value in GVariant text format, for types without a literal. |
 
-A file holds one of these, or any number of `test`s:
+`nami check` validates syntax, names and types, and reports errors by line. `nami apply` runs the same checks first.
 
-| Block | Is |
+## Imports
+
+An import binds a package name to its source. An undefined name is an error. So is an unused import.
+
+```hcl
+// ~/.config/nami/user.nami
+from nixpkgs import ripgrep
+from aur import google-chrome
+from flathub import org.gimp.GIMP as gimp
+from npm import prettier
+
+user ada {
+    packages {
+        ripgrep
+        google-chrome
+        gimp
+        prettier 3
+    }
+}
+```
+
+`as` renames a package within the file. `{ }` groups several imports from one source. A service defined inline, `web { run ... }`, needs no import.
+
+| Source | Contents |
 |---|---|
-| `system` | A computer. Its name can be left out. |
-| `user` | A person's setup on it. |
-| `package` | A package: how it's built, what it sets up, or both. |
-| `setup` | What several computers or people share. |
-| `project` | A project's tools, tasks and services. |
-| `service` | One service of a project. |
-| `plugin`, `theme` | A plugin or a theme of namiOS's desktop. |
-| `agents` | What AI agents may change without asking. |
+| `nixpkgs` | Programs and libraries for Linux and macOS. |
+| `aur` | Arch User Repository, on any Linux ([more](https://namios.dev/docs/nami/aur)). |
+| `flathub` | Linux apps. |
+| `cask`, `formula` | Homebrew apps and tools. |
+| `appstore` | Mac App Store apps. |
+| `pypi`, `npm`, `crates`, `go`, `gem`, `dotnet`, `hackage`, `luarocks` | Language registries ([more](https://namios.dev/docs/nami/language-tools)). |
+| `nami` | nami's own packages, such as `namios` and `printing`. |
+| `./packages` | A local folder. |
+| `github.com/ada/nami-packages` | A GitHub repository. |
 
 ## Versions
 
-`python3 3.12` is the newest version that starts with 3.12, part by part: 3.12 and 3.12.11, never 3.120. `python3 3.1` isn't 3.10. If there's none, nami says which there are.
+A version constraint follows the package name: `nodejs 22`. It matches by component prefix and selects the newest match. `python3 3.12` matches 3.12 and 3.12.11, not 3.120.
 
-The file says which versions will do. `nami.lock`, which nami writes beside it, says exactly which one it is, down to the build, and for an import from `github.com/owner/repo` the commit. It stays that one until you update. Keep the lock in git with the file, and everyone gets the same.
+Inside a block, use `version`:
 
-## The words
+```hcl
+// ~/.config/nami/user.nami
+from nixpkgs import python3
 
-### In every kind of block
+user ada {
+    packages {
+        python3 {
+            version 3.12
+            with {
+                numpy
+            }
+        }
+    }
+}
+```
 
-| Word | Means |
+In Homebrew's names, `@` is part of the name: `from cask import temurin@21 as java`.
+
+`nami.lock`, next to the file, pins each package to an exact build and each repository to a commit. Updates change it. Commit both files.
+
+## Block kinds
+
+A file contains one block, or any number of [tests](#tests).
+
+| Kind | Scope |
 |---|---|
-| `packages` | What is installed. |
-| `exclude` | What isn't, even if a package lists it. In a program's own block, `docker { exclude setup }` is the program without the setup nami has for it. |
-| `environment` | Environment variables. Their values are text. |
-| `files` | Files put in place: their text, or another program's settings, written in its format. |
-| `services` | In a computer, a person's setup or a package: programs systemd runs. In a project: programs that run while you work on it. |
+| `user` | One account ([more](https://namios.dev/docs/nami/user-nami)). |
+| `system` | The computer ([more](https://namios.dev/docs/nami/system-nami)). |
+| `project` | A directory: tools, tasks and services ([more](https://namios.dev/docs/nami/projects)). |
+| `package` | A package: its build, its configuration, or both ([more](https://namios.dev/docs/nami/packages)). |
+| `service` | A project service. |
+| `setup` | Shared configuration ([more](https://namios.dev/docs/nami/config-repos)). |
+| `agents` | Permissions for AI agents ([more](https://namios.dev/docs/nami/agents)). |
+| `plugin`, `theme` | A plugin or theme for the namiOS desktop. |
 
-### A computer: `system`
+## Keywords
 
-| Word | Means |
+### Common
+
+| Keyword | Definition |
 |---|---|
-| `timezone`, `language`, `keyboard` | The computer's own. Its name is the block's: `system laptop`. |
-| `desktop`, `login-screen`, `kernel` | The one it has: a package that provides one. |
-| `users` | Its people. Under each: `admin`, `name`, `groups`, `exclude`, and `ssh-key`, the line of their .pub file. |
-| `settings` | Values in the desktop's settings database. |
-| `updates`, `cleanup`, `history`, `caches`, `unfree` | How nami looks after it. |
+| `packages` | Packages to install. |
+| `exclude` | Packages to leave out, including ones another package lists. `docker { exclude setup }` installs the program without nami's configuration. |
+| `environment` | Environment variables. Values are strings. |
+| `files` | Managed files: raw text, or settings serialized to the program's format. |
+| `services` | systemd units. In a project, processes started by `nami up`. |
 
-### A person: `user`
+### `system`
 
-| Word | Means |
+| Keyword | Definition |
+|---|---|
+| `timezone`, `language`, `keyboard` | Locale settings. The block name is the hostname: `system laptop`. |
+| `desktop`, `login-screen`, `kernel` | The selected provider of each: a package with a matching `provides`. |
+| `users` | Accounts. Fields: `admin`, `name`, `groups`, `exclude` and `ssh-key` (a public key line). |
+| `settings` | GSettings (dconf) values. |
+| `updates`, `cleanup`, `history`, `caches`, `unfree` | Update policy, garbage collection, kept versions, binary caches and unfree packages. |
+
+### `user`
+
+| Keyword | Definition |
 |---|---|
 | `aliases` | Shell aliases. |
-| `shell` | Lines for their shell's start-up file. |
-| `namios` | Their desktop on namiOS: `dock`, `bar`, `launcher` and the rest. |
+| `shell` | Lines appended to the shell's start-up file. |
+| `namios` | namiOS desktop settings: `dock`, `bar`, `launcher` and others. |
 
-### In a package's own block, where it's listed
+### Package entries
 
-| Word | Means |
+| Keyword | Definition |
 |---|---|
-| `version` | The same as after its name, when it has a block: `python3 { version 3.12 }`. |
-| `with` | Python packages for that Python: `python3 { with { numpy } }`. |
-| `login-shell` | On a shell: it's the person's. |
-| a path | That file, as in `files`. |
+| `version` | Version constraint, inside a block: `python3 { version 3.12 }`. |
+| `with` | Python packages for the interpreter: `python3 { with { numpy } }`. |
+| `login-shell` | Makes this shell the account's login shell. |
+| a path | A managed file, as in `files`. |
 
-### A package: `package`
+### `package`
 
-| Word | Means |
+| Keyword | Definition |
 |---|---|
-| `version`, `source` | Its release, and where it comes from. |
-| `extends` | A nixpkgs package to rebuild with the changes here. |
-| `requires` | What must be present to build or run it. |
-| `runtime-requires` | What it opens only while it runs, when nami can't find that out itself. |
-| `patches` | Applied in this order. |
-| `build-system` | `cargo`, `go`, `python`, `node`, `meson`, `cmake`, `autotools` or `make`, when its files shouldn't decide. |
-| `unpack`, `configure`, `build`, `check`, `install` | The commands for that step, if the standard ones don't fit. |
-| `configure-flags`, `cmake-flags`, `meson-flags`, `make-flags`, `cargo-flags`, `go-flags` | Flags for those programs, in order. |
+| `version`, `source` | Version and source location. |
+| `extends` | A nixpkgs package to rebuild with modifications. |
+| `requires` | Build and runtime dependencies. |
+| `runtime-requires` | Runtime dependencies that nami can't detect. |
+| `patches` | Patches, applied in order. |
+| `build-system` | `cargo`, `go`, `python`, `node`, `meson`, `cmake`, `autotools` or `make`, overriding detection. |
+| `unpack`, `configure`, `build`, `check`, `install` | Commands that replace the standard build phase. |
+| `configure-flags`, `cmake-flags`, `meson-flags`, `make-flags`, `cargo-flags`, `go-flags` | Build flags, in order. |
 | `build-environment` | Environment variables for the build. |
-| `provides` | A part of the computer it can be, and what that needs: `provides desktop { session ... lock-command ... }`, `provides login-screen { service ... }`, `provides kernel { package-set ... }`, `provides distribution { id ... name ... }`. |
-| `authentication` | The rules for checking who someone is (PAM). |
-| `setuid` | Its programs that run as root. |
-| `groups` | Groups the computer's people join: `everyone` or `admins`. |
-| `libraries` | Packages whose libraries programs built for other distributions can use. |
-| `name-lookup` | Ways to look up a computer's name before DNS. |
-| `boot` | What starts before the disk is there: `microcode`, `initrd-programs`, `initrd-modules` and `kernel-options`. |
-| `drivers` | Packages with drivers: `firmware`, `graphics`, `graphics-32bit` and `kernel-modules`. |
-| `hardware` | The devices it's for, by `pci` and `usb` id. |
+| `provides` | A role the package fills, with its parameters: `provides desktop { session ... lock-command ... }`, `provides login-screen { service ... }`, `provides kernel { package-set ... }`, `provides distribution { id ... name ... }`. |
+| `authentication` | PAM rules. |
+| `setuid` | Programs installed setuid root. |
+| `groups` | Group membership for `everyone` or `admins`. |
+| `libraries` | Libraries exposed to prebuilt programs. |
+| `name-lookup` | Name service modules consulted before DNS. |
+| `boot` | Early boot: `microcode`, `initrd-programs`, `initrd-modules` and `kernel-options`. |
+| `drivers` | Driver packages: `firmware`, `graphics`, `graphics-32bit` and `kernel-modules`. |
+| `hardware` | Supported devices, by `pci` and `usb` ID. |
 
-### A project: `project`
+### `project`
 
-| Word | Means |
+| Keyword | Definition |
 |---|---|
-| `tasks` | Named commands: `test "cargo test"`. In a block: `run`, `description` and `depends`, the tasks to run first. |
-| `develop` | Whether it has a compiler and its libraries' headers. nami works it out from the packages. |
-| `bundle` | How `nami bundle` makes the project one file, where its own files don't say. |
+| `tasks` | Named commands: `test "cargo test"`. Block form: `run`, `description` and `depends`. |
+| `develop` | Adds a compiler and library headers. Detected from the packages by default. |
+| `bundle` | `nami bundle` settings that the project's files don't define. |
 
-### A project's service: `service`
+### `service`
 
-| Word | Means |
+| Keyword | Definition |
 |---|---|
-| `about` | What it is, in a few words. |
-| `init` | The commands before its first start. |
-| `run`, `args` | Its command, and more arguments for it. |
-| `ready` | A command that succeeds once it's ready. `ready-timeout` is how long that may take. |
-| `port`, `ports` | Its port, and more of them by name. |
-| `restart`, `stop-signal`, `dir`, `as-root` | How it runs. |
-| `exports` | Variables it gives the project. |
+| `about` | A short description. |
+| `init` | Commands run before the first start. |
+| `run`, `args` | The command and its arguments. |
+| `ready` | A readiness check: a command that exits 0. `ready-timeout` limits the wait. |
+| `port`, `ports` | The main port, and named ports. |
+| `restart`, `stop-signal`, `dir`, `as-root` | Restart policy, stop signal, working directory and root. |
+| `exports` | Variables exported to the project. |
 
-A service's commands and variables can have these names in braces, which nami fills in:
+Placeholders in a service's commands and variables:
 
-| Name | Is |
+| Placeholder | Value |
 |---|---|
-| `{state}` | The service's own folder, where it keeps its data. |
-| `{sockets}` | A folder for its sockets. |
-| `{port}`, `{port.<name>}` | Its port, and the one with that name in `ports`. |
-| `{project}`, `{project.dir}` | The project's name, and its folder. |
+| `{state}` | The service's data directory. |
+| `{sockets}` | The socket directory. |
+| `{port}`, `{port.<name>}` | The main port, or a named port. |
+| `{project}`, `{project.dir}` | The project's name and directory. |
 
-There are no others, and you can't add any. `{{port}}` is the text `{port}`.
+`{{port}}` escapes to the literal `{port}`.
 
-`nami options` lists the rest of the settings, each with an example.
+The [options reference](https://namios.dev/docs/reference/options) and `nami options` list every setting with an example.
 
 ## Tests
 
-`` test `command` "expected" `` is a command and what it has to say, a regular expression. In a package it's run on what was
-built, and one that doesn't pass isn't kept; in a file of tests, on the computer. By a name: `test "it runs" { command ... expect ... }`.
+A test is a command and a regular expression that its output must match:
 
-## A distribution of your own
+```hcl
+// package.nami
+package greet {
+    version 1.0
+    source ./src
+    test `greet` "Hello"
+}
+```
 
-It's a package like any other, that says who it is and lists what it's made of: `examples/distribution`.
-Someone's computer lists it, and adds their own.
+In a package, tests run on the build output. A failure blocks installation. In a test file, they run on the computer. A named test uses a block: `test "it greets" { command ... expect ... }`.
+
+The [grammar](grammar.md) is a separate page.

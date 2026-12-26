@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/readme/hero.png" width="100%" alt="nami's language. Your computer, in a file you can read. Beside it, a file: from nixpkgs import firefox and python3; system laptop, with timezone Europe/Copenhagen, packages firefox and python3 3.12.">
+  <img src="docs/readme/hero.png" width="100%" alt="nami's language: a declarative language for packages, systems and projects. Explicit imports, static checks, no evaluation step.">
 </p>
 
 <p align="center">
@@ -10,11 +10,11 @@
   <a href="https://github.com/shiolabs/nami">nami</a>
 </p>
 
-This is the language [nami](https://github.com/shiolabs/nami)'s files are written in. One file says what a computer, a person's setup, a project or a package is, and nami makes it so.
+A declarative language for packages, systems and projects. Used by [nami](https://github.com/shiolabs/nami) since 0.40.0. Parser and checker in Rust.
 
-**Status:** new. nami reads it from its next release on, and words can still change.
+**Status:** alpha. Keywords can change.
 
-## Learn it in a minute
+## Syntax
 
 ```hcl
 from nixpkgs import {
@@ -47,18 +47,18 @@ system laptop {
 }
 ```
 
-- **One thing to a line.** A name, then its value or a `{ }` block.
-- **Every package is imported**, so you can see where it comes from.
-- **A version goes after the name**, where the package is listed. nami takes the newest one that starts with it, and says which there are if there's none.
-- **A package's settings are in its block.** Here nami writes `/etc/gitconfig` in git's own format.
-- **Where order counts, it's a list in `[ ]`:** `cargo-flags ["--features" "pcre2"]`.
-- **`//` starts a comment.**
+- One statement per line: a name, then a value or a `{ }` block.
+- An import binds a package name to its source. An undefined name is an error. So is an unused import.
+- A version constraint follows the package name and matches by component prefix: `3.12` matches 3.12.11, not 3.120.
+- A path in a package's block is a managed file, written in the program's own format.
+- `{ }` holds unordered, unique names. `[ ]` holds ordered values: `cargo-flags ["--features" "pcre2"]`.
+- `//` starts a comment.
 
-There are no variables, conditions, loops or functions. What the file says is what you get.
+No variables, conditions, loops or functions. No evaluation step.
 
-## Mistakes are found before anything changes
+## Static checks
 
-Each says the line, what's wrong and what to do:
+Syntax, names and types are checked before anything is applied:
 
 ```txt
 user.nami:3: ripgrep: where is it from?
@@ -68,32 +68,32 @@ system.nami:4: timezone takes one value
   Several go in { }, one to a line.
 ```
 
-## Try it
+## Command line
 
-You need Rust. nami itself isn't needed.
+Requires Rust, not nami.
 
 ```sh
 git clone https://github.com/shiolabs/nami-lang && cd nami-lang
-cargo run -- check examples/laptop.nami   # what's wrong, if anything
-cargo run -- json examples/laptop.nami    # what the file says, as JSON
+cargo run -- check examples/laptop.nami   # print errors
+cargo run -- json examples/laptop.nami    # print as JSON
 ```
 
-## Use it in a program
+## Library
 
 ```sh
 cargo add --git https://github.com/shiolabs/nami-lang
 ```
 
 ```rust
-let mut setup = nami_lang::from_str(&text)?;   // the file, as a value
+let mut setup = nami_lang::from_str(&text)?;   // parse to a value
 setup["timezone"] = "UTC".into();
-let text = nami_lang::put(&text, &setup)?;     // the file, with that one line changed
+let text = nami_lang::put(&text, &setup)?;     // write the change back
 ```
 
-`put` changes only the lines that differ. Your comments, order and layout stay.
+`put` rewrites only the lines that differ. Comments, order and layout are preserved.
 
-## Ideas
+## Feedback
 
-Is a word unclear, or something hard to write? [Open an issue](https://github.com/shiolabs/nami-lang/issues) with the file you'd like to be able to write.
+[Open an issue](https://github.com/shiolabs/nami-lang/issues) with an example of the file you want to write.
 
 MIT licence.
