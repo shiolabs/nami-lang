@@ -2,7 +2,7 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/readme/logo-dark.png">
     <source media="(prefers-color-scheme: light)" srcset="docs/readme/logo-light.png">
-    <img src="docs/readme/logo-any.png" width="72" height="72" alt="The nami language">
+    <img src="docs/readme/logo-any.png" width="64" height="64" alt="The nami language">
   </picture>
 </p>
 
