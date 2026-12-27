@@ -1,5 +1,9 @@
 <p align="center">
-  <img src="docs/readme/hero.png" width="100%" alt="nami's language: a declarative language for packages, systems and projects. Explicit imports, static checks, no evaluation step.">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/readme/logo-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="docs/readme/logo-light.png">
+    <img src="docs/readme/logo-any.png" width="72" height="72" alt="The nami language">
+  </picture>
 </p>
 
 <p align="center">
