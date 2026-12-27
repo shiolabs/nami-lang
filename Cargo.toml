@@ -2,7 +2,7 @@
 name = "nami-lang"
 version = "0.1.0"
 edition = "2021"
-description = "nami's language: what a computer, a person's setup or a package is, in plain words"
+description = "The nami language: statically checked, declarative configuration for packages, systems and projects"
 license = "MIT"
 repository = "https://github.com/shiolabs/nami-lang"
 homepage = "https://namios.dev"

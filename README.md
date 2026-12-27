@@ -50,23 +50,41 @@ system laptop {
 - `{ }` holds unordered, unique names. `[ ]` holds ordered values: `cargo-flags ["--features" "pcre2"]`.
 - `//` starts a comment.
 
-## No conditions, no loops
+## One condition, no loops
 
-The file is data. nami reads it and does not run it. There are no variables, conditions, loops or functions.
+The file is data. nami reads it and does not run it. There are no variables, loops or functions. `on` selects lines by system, processor or computer name:
+
+```hcl
+user ada {
+  packages {
+    ripgrep
+  }
+  on macos {
+    packages {
+      rectangle
+    }
+  }
+  on linux arm {
+    environment {
+      SCALE "2"
+    }
+  }
+}
+```
 
 | Property | Reason |
 |---|---|
-| Checked in full | `nami check` reads every line without running the file. In a language with evaluated conditions, an error in a branch can appear only on the computer that takes it. |
-| One line, one effect | Each package, file and service is on a line of its own. `nami why` names that line, and a diff shows what changes on the computer. |
-| Editable by programs | `nami install`, the nami app and agents change single lines and keep comments and layout. The result of a loop has no line to change. |
-| Same input, same result | The result follows from the file and `nami.lock`. A file cannot read the time, the network, environment variables or installed programs. |
+| Checked in full | `nami check` reads every `on` block on every computer: syntax, keys, types and imports. In a language with evaluated conditions, an error in a branch can appear only on the computer that takes it. |
+| One line, one effect | An `on` block only adds. A key with two values is an error that names both lines. `nami why` names the line of each package, file and service. |
+| Editable by programs | `nami install`, the nami app and agents change single lines and keep comments, layout and `on` blocks. The result of a loop has no line to change. |
+| Same input, same result | `on` tests three fixed facts: the system, the processor and the computer's name. With `nami.lock`, they determine the result. A file cannot read the time, the network, environment variables or installed programs. |
 
-The cost is repetition. Instead of a condition or a loop:
+The cost is repetition. Instead of a loop or another condition:
 
 | Case | Write |
 |---|---|
 | The same packages in several files | A [shared set](https://namios.dev/docs/nami/config-repos), listed in each file |
-| Computers that differ | A folder for each computer in a [config repo](https://namios.dev/docs/nami/config-repos), with a shared folder |
+| Computers that differ | `on` for a few lines, a folder for each computer in a [config repo](https://namios.dev/docs/nami/config-repos) for more |
 | Generated configuration | A program in any language writes the file. `nami check` validates it. |
 
 ## Static checks

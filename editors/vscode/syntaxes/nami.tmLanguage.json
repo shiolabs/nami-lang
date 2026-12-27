@@ -36,6 +36,11 @@
       "patterns": [
         { "include": "#test" },
         {
+          "comment": "Lines for one system, processor or computer.",
+          "match": "^\\s+(on)\\s+(?:(host)\\s+(\\S+)|(macos|linux)(?:\\s+(arm|x86))?|(arm|x86))(?=\\s+\\{)",
+          "captures": { "1": { "name": "keyword.control.conditional.nami" }, "2": { "name": "keyword.control.conditional.nami" }, "3": { "name": "entity.name.type.nami" }, "4": { "name": "support.constant.nami" }, "5": { "name": "support.constant.nami" }, "6": { "name": "support.constant.nami" } }
+        },
+        {
           "comment": "A block: its name, and the brace on its line.",
           "match": "^\\s*(\"(?:[^\"\\\\]|\\\\.)*\"|[^\\s{}\\[\\]\"`]+)(?=\\s+(?:[^\\s{}\\[\\]\"`]+\\s+)?\\{\\s*(?://.*)?$)",
           "captures": { "1": { "name": "entity.name.function.nami" } }

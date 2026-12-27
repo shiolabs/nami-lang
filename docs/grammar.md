@@ -8,7 +8,11 @@ file      = { import | block | test } ;
 import    = "from" source "import" ( name [ "as" name ]
           | "{" { name [ "as" name ] newline } "}" ) newline ;
 source    = "nixpkgs" | "nami" | "flathub" | "aur" | "cask" | "formula" | "appstore"
-          | "pypi" | "npm" | "crates" | "go" | "gem" | "dotnet" | "hackage" | "luarocks"
+          | "pypi" | "npm" | "crates" | "go" | "gem" | "dotnet" | "hackage" | "luarocks" | "conda"
+          | "swift"                       (* its names: github.com/owner/repo, gitlab.com/group/project *)
+          | "github"                      (* owner/repo *)
+          | "gitlab"                      (* group/project *)
+          | "forgejo"                     (* server/owner/repo *)
           | folder                        (* ./desktops, .. *)
           | "github.com/" owner "/" repo ;
 
@@ -17,7 +21,11 @@ kind      = "system" | "user" | "package" | "setup" | "project"
           | "service" | "plugin" | "theme" | "agents" ;
 test      = "test" text ( text | body ) ;
 
-body      = "{" { line newline } "}" ;
+body      = "{" { ( line | on ) newline } "}" ;
+on        = "on" condition body ;         (* directly in system, user, project, package and setup *)
+condition = system [ processor ] | processor | "host" name ;
+system    = "macos" | "linux" ;
+processor = "arm" | "x86" ;
 line      = name [ value [ value ] ] ;    (* two values only for a few words, as provides *)
 value     = word | text | secret | body | list ;
 list      = "[" { value } "]" ;           (* where order counts *)
@@ -36,3 +44,4 @@ comment   = "//" to the end of the line ;
 - An undefined name is an error. So is an unused import.
 - A multi-line raw string is dedented by the indentation of its closing backtick.
 - `true`, `false` and numbers are literals. Quoted, they are strings.
+- `on` is a condition only directly in the five kinds above, and only without quotes. Elsewhere it is a name.

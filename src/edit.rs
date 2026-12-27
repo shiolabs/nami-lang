@@ -26,39 +26,177 @@ struct Editor<'a> {
     changes: Vec<Change>,
     kind: String,
     title: String,
+    /// The imports that `on` blocks this edit leaves as they are have.
+    kept: std::collections::HashSet<String>,
 }
 
-/// `text` as the value `want`, in nami's keys (as [`from_str`] gives them).
+/// `text` as the value `want`, in nami's keys (as [`from_str`] gives them). What an `on` block that
+/// holds here has is changed there; what's new goes in the block's own lines; and an `on` block for
+/// other computers stays as it is.
 pub fn put(text: &str, want: &Value) -> Result<String, Mistake> {
+    write(text, want, false)
+}
+
+/// The same for all of the file, as [`super::raw`] gives it: its `on` blocks each under its condition.
+#[allow(dead_code)] // (nami sync's.)
+pub fn put_raw(text: &str, want: &Value) -> Result<String, Mistake> {
+    write(text, want, true)
+}
+
+fn write(text: &str, want: &Value, raw: bool) -> Result<String, Mistake> {
     let f = file(text)?;
-    let mut want = want.clone();
-    normal(&mut want);
-    if let Value::Mapping(m) = &mut want {
-        inner_words(m, true);
-    }
-    let Value::Mapping(want) = &want else { return Err(mistake(1, "a file is settings")) };
+    let Value::Mapping(want) = want else { return Err(mistake(1, "a file is settings")) };
+    let part = |m: Mapping| {
+        let mut v = Value::Mapping(m);
+        normal(&mut v);
+        let Value::Mapping(mut m) = v else { return Mapping::new() };
+        inner_words(&mut m, true);
+        m
+    };
+    let on = |k: &Value| k.as_str().is_some_and(|k| raw && super::is_on(k));
+    let theirs: Vec<(String, Mapping)> = want.iter().filter(|(k, _)| on(k)).map(|(k, v)| (k.as_str().unwrap_or_default().to_string(), part(v.as_mapping().cloned().unwrap_or_default()))).collect();
+    let want = &part(want.iter().filter(|(k, _)| !on(k)).map(|(k, v)| (k.clone(), v.clone())).collect());
     let lines: Vec<&str> = text.lines().collect();
     let mut comments = vec![""; lines.len()];
     for (i, end) in tokens(text)?.windows(2).filter(|w| w[1].token == Token::End && w[0].token != Token::End).map(|w| (w[0].end - 1, w[0].to)) {
         comments[i] = lines[i].get(end..).filter(|c| c.trim_start().starts_with("//")).unwrap_or("");
     }
     let step = lines.iter().map(|l| &l[..l.len() - l.trim_start().len()]).find(|p| !p.is_empty()).unwrap_or("\t").to_string();
-    let mut e = Editor { lines, comments, step, imports: f.imports, changes: Vec::new(), kind: f.sections.first().map(|s| s.kind.clone()).unwrap_or_default(), title: f.sections.first().map(|s| s.title.clone()).unwrap_or_default() };
+    let kept = match raw {
+        true => Default::default(),
+        false => f.sections.iter().flat_map(|s| s.on.iter().filter(|b| !b.on.holds(&s.facts()))).flat_map(|b| b.uses.iter().cloned()).collect(),
+    };
+    let mut e = Editor { lines, comments, step, imports: f.imports, changes: Vec::new(), kind: f.sections.first().map(|s| s.kind.clone()).unwrap_or_default(), title: f.sections.first().map(|s| s.title.clone()).unwrap_or_default(), kept };
     if f.sections.iter().all(|s| s.kind == "test") {
         e.tests(&f.sections, want)?;
     } else {
-        e.needed(&f.direct, want);
+        let all: Vec<&Mapping> = std::iter::once(want).chain(theirs.iter().map(|(_, m)| m)).collect();
+        e.needed(&f.direct, &all);
         for s in &f.sections {
-            e.section(s, want)?;
+            e.section(s, want, raw.then_some(&theirs))?;
         }
-        e.unused(want);
+        e.unused(&all);
     }
     Ok(e.written())
 }
 
+/// nami's keys, as the words they are here.
+fn in_words(m: Mapping) -> Mapping {
+    m.into_iter().map(|(k, v)| (k.as_str().and_then(|k| YAML.iter().find(|(_, y)| *y == k)).map_or(k.clone(), |(here, _)| (*here).into()), v)).collect()
+}
+
+/// `want` shared out over the parts of a block that make it (its own lines first, then each `on` that
+/// holds): `held`, which are `was` together. Each keeps what it has of it, a change goes where the
+/// thing is, and what no part has goes in the one at `home`.
+fn share(path: &[&str], want: Option<&Value>, was: Option<&Value>, held: &[Option<&Value>], home: usize) -> Vec<Option<Value>> {
+    let mut out: Vec<Option<Value>> = vec![None; held.len()];
+    let Some(want) = want else { return out };
+    if Some(want) == was {
+        return held.iter().map(|h| h.cloned()).collect();
+    }
+    if held.iter().all(Option::is_none) {
+        out[home] = Some(want.clone());
+        return out;
+    }
+    let all = |is: fn(&Value) -> bool| held.iter().flatten().all(|h| is(h));
+    let set = path.split_last().is_some_and(|(k, of)| holds_set(of, k) || of.is_empty() && *k == "desktop");
+    match want {
+        Value::Mapping(w) if !w.is_empty() && all(Value::is_mapping) => {
+            let mut parts = vec![Mapping::new(); held.len()];
+            for (k, v) in w {
+                let inner: Vec<&str> = path.iter().copied().chain([k.as_str().unwrap_or_default()]).collect();
+                let theirs: Vec<Option<&Value>> = held.iter().map(|h| h.and_then(|h| h.get(k))).collect();
+                for (part, v) in parts.iter_mut().zip(share(&inner, Some(v), was.and_then(|w| w.get(k)), &theirs, home)) {
+                    v.map(|v| part.insert(k.clone(), v));
+                }
+            }
+            for ((o, part), h) in out.iter_mut().zip(parts).zip(held) {
+                *o = (!part.is_empty() || h.and_then(Value::as_mapping).is_some_and(Mapping::is_empty)).then_some(Value::Mapping(part));
+            }
+        }
+        Value::Sequence(w) if set && !w.is_empty() && all(Value::is_sequence) => {
+            let mut parts: Vec<Vec<Value>> = vec![Vec::new(); held.len()];
+            let find = |v: Option<&Value>, n: &str| v.and_then(Value::as_sequence).into_iter().flatten().find(|v| member_name(v).as_deref() == Some(n)).cloned();
+            for v in w {
+                let name = member_name(v).unwrap_or_default();
+                let theirs: Vec<Option<Value>> = held.iter().map(|h| find(*h, &name)).collect();
+                let Some(first) = theirs.iter().position(Option::is_some) else {
+                    parts[home].push(v.clone());
+                    continue;
+                };
+                if find(was, &name).as_ref() == Some(v) {
+                    parts.iter_mut().zip(theirs).for_each(|(p, t)| p.extend(t));
+                    continue;
+                }
+                // Its version and its settings, each where they are. (`nodejs 22` is `version 22`.)
+                let its = |v: &Value| one(v).map(|(_, v)| v.clone()).filter(|v| !v.is_null()).map(|v| if v.is_mapping() { v } else { Value::Mapping([("version".into(), v)].into_iter().collect()) });
+                let had: Vec<Option<Value>> = theirs.iter().map(|t| t.as_ref().and_then(its)).collect();
+                let inner: Vec<&str> = path.iter().copied().chain([name.as_str()]).collect();
+                let given = share(&inner, its(v).as_ref(), find(was, &name).as_ref().and_then(its).as_ref(), &had.iter().map(Option::as_ref).collect::<Vec<_>>(), first);
+                let short = one(v).is_some_and(|(_, v)| !v.is_mapping());
+                for (i, g) in given.into_iter().enumerate().filter(|(i, _)| theirs[*i].is_some()) {
+                    let short = short || theirs[i].as_ref().and_then(one).is_some_and(|(_, v)| !v.is_mapping());
+                    parts[i].push(match g {
+                        None => name.as_str().into(),
+                        Some(Value::Mapping(m)) if short && m.len() == 1 && m.contains_key("version") => Value::Mapping([(name.as_str().into(), m["version"].clone())].into_iter().collect()),
+                        Some(g) => Value::Mapping([(name.as_str().into(), g)].into_iter().collect()),
+                    });
+                }
+            }
+            for ((o, part), h) in out.iter_mut().zip(parts).zip(held) {
+                *o = (!part.is_empty() || h.and_then(Value::as_sequence).is_some_and(Vec::is_empty)).then_some(Value::Sequence(part));
+            }
+        }
+        _ => {
+            for (o, _) in out.iter_mut().zip(held).filter(|(_, h)| h.is_some()) {
+                *o = Some(want.clone());
+            }
+        }
+    }
+    out
+}
+
+fn member_name(v: &Value) -> Option<String> {
+    scalar_text(v).or_else(|| one(v).map(|(k, _)| k.to_string()))
+}
+
 /// Where each thing in the file is: its path (a set's names as `- name`, all in nami's keys), and
-/// the lines it's on.
+/// the lines it's on. What's in an `on` block that holds here is where it would be without; what
+/// both have is the block's own line.
 pub fn places(text: &str) -> Result<Vec<(Vec<String>, usize, usize)>, Mistake> {
+    let f = file(text)?;
+    let mut out = own_places(&f)?;
+    for s in f.sections.iter().filter(|s| !s.on.is_empty()) {
+        let here = s.facts();
+        for b in s.on.iter().filter(|b| b.on.holds(&here)) {
+            for p in places_of(&s.kind, &[], &b.rows)? {
+                if !out.iter().any(|(o, _, _)| *o == p.0) {
+                    out.push(p);
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// [`places`] of the file's own lines, without its `on` blocks.
+pub(super) fn own_places(f: &File) -> Result<Vec<(Vec<String>, usize, usize)>, Mistake> {
+    let mut out = Vec::new();
+    for s in &f.sections {
+        let Node::Rows(of) = &s.body else { continue };
+        if s.kind == "test" {
+            let at = vec![s.title.clone()];
+            out.push((at.clone(), s.line, s.end));
+            out.extend(places_of("", &at, of)?);
+        } else {
+            out.extend(places_of(&s.kind, &[], of)?);
+        }
+    }
+    Ok(out)
+}
+
+/// The places of a block's lines, `at` where it is.
+pub(super) fn places_of(kind: &str, at: &[String], of: &[Row]) -> Result<Vec<(Vec<String>, usize, usize)>, Mistake> {
     fn rows(kind: &str, path: &[&str], at: &[String], of: &[Row], out: &mut Vec<(Vec<String>, usize, usize)>) {
         for r in of {
             let k = super::text(&r.name).unwrap_or_default();
@@ -109,29 +247,19 @@ pub fn places(text: &str) -> Result<Vec<(Vec<String>, usize, usize)>, Mistake> {
             }
         }
     }
-    let f = file(text)?;
     let mut out = Vec::new();
-    for s in &f.sections {
-        let at = if s.kind == "test" { vec![s.title.clone()] } else { Vec::new() };
-        if s.kind == "test" {
-            out.push((at.clone(), s.line, s.end));
-        }
-        if let Node::Rows(of) = &s.body {
-            let (tests, of) = split_tests(of)?;
-            for (title, r) in tests {
-                let at = vec!["test".to_string(), title];
-                out.push((at.clone(), r.line, r.end));
-                if let Some(Node::Rows(inner)) = r.values.get(1) {
-                    for l in inner {
-                        let k = super::text(&l.name).unwrap_or_default();
-                        out.push((at.iter().cloned().chain([if k == "command" { "run" } else { k }.to_string()]).collect(), l.line, l.end));
-                    }
-                }
+    let (tests, of) = split_tests(of)?;
+    for (title, r) in tests {
+        let at: Vec<String> = at.iter().cloned().chain(["test".to_string(), title]).collect();
+        out.push((at.clone(), r.line, r.end));
+        if let Some(Node::Rows(inner)) = r.values.get(1) {
+            for l in inner {
+                let k = super::text(&l.name).unwrap_or_default();
+                out.push((at.iter().cloned().chain([if k == "command" { "run" } else { k }.to_string()]).collect(), l.line, l.end));
             }
-            let of = &of;
-            rows(if s.kind == "test" { "" } else { &s.kind }, &[], &at, of, &mut out);
         }
     }
+    rows(kind, &[], at, &of, &mut out);
     Ok(out)
 }
 
@@ -157,7 +285,8 @@ impl Editor<'_> {
         out
     }
 
-    fn section(&mut self, s: &Section, want: &Mapping) -> Result<(), Mistake> {
+    /// `raw`: what each `on` block is to have, by its condition; None: `want` is all of it here.
+    fn section(&mut self, s: &Section, want: &Mapping, raw: Option<&Vec<(String, Mapping)>>) -> Result<(), Mistake> {
         let Node::Rows(rows) = &s.body else { return Ok(()) };
         let mut want = want.clone();
         let (tests, rows) = split_tests(rows)?;
@@ -185,13 +314,63 @@ impl Editor<'_> {
             }
             self.change(s.line, s.line, vec![l]);
         }
-        // nami's keys, as the words they are here.
-        let want: Mapping = want.into_iter().map(|(k, v)| (k.as_str().and_then(|k| YAML.iter().find(|(_, y)| *y == k)).map_or(k.clone(), |(here, _)| (*here).into()), v)).collect();
-        if s.line == s.end {
+        let mut want = in_words(want);
+        // What each `on` block is to have: lines, and a package's tests.
+        let mut theirs: Vec<(&on::Branch, Option<Mapping>)> = Vec::new();
+        let mut elsewhere: Vec<String> = Vec::new();
+        if let Some(raw) = raw {
+            theirs = s.on.iter().map(|b| (b, raw.iter().find(|(k, _)| *k == b.on.to_string()).map(|(_, m)| in_words(m.clone())))).collect();
+        } else if !s.on.is_empty() {
+            let here = s.facts();
+            let value = |rows: &[Row]| settings(&split_tests(rows)?.1, &|name, n, line| word(&s.kind, name, n, line));
+            let on: Vec<&on::Branch> = s.on.iter().filter(|b| b.on.holds(&here)).collect();
+            let mut held = vec![value(rows)?];
+            for b in &on {
+                held.push(value(&b.rows)?);
+                elsewhere.extend(split_tests(&b.rows)?.0.into_iter().map(|(t, _)| t));
+            }
+            let was = value(&s.rows_on(&here)?)?;
+            let mut parts = share(&[], Some(&Value::Mapping(want)), Some(&was), &held.iter().map(Some).collect::<Vec<_>>(), 0).into_iter().map(|v| match v {
+                Some(Value::Mapping(m)) => m,
+                _ => Mapping::new(),
+            });
+            want = parts.next().unwrap_or_default();
+            theirs = on.into_iter().zip(parts).map(|(b, m)| (b, Some(m))).collect();
+            for (b, m) in &mut theirs {
+                let tests: Mapping = split_tests(&b.rows)?.0.iter().filter_map(|(t, _)| Some((t.as_str().into(), want_tests.get(t.as_str())?.clone()))).collect();
+                if let Some(m) = m.as_mut().filter(|_| !tests.is_empty()) {
+                    m.insert("test".into(), tests.into());
+                }
+            }
+        }
+        if s.line == s.end && s.on.is_empty() && raw.is_none_or(|r| r.is_empty()) {
             let l = self.lines[s.line - 1].to_string();
             return self.one_line(s, rows, &want, &l);
         }
-        self.rows(&s.kind, &[], rows, &want, s.line, s.end)?;
+        if s.line == s.end {
+            return Err(hinted(s.line, "this block is on one line, with an on in it", "Write each thing on a line of its own."));
+        }
+        // (New lines go above the `on` blocks that end the block, and what's said of the first.)
+        let mut closed = s.end;
+        let last = rows.iter().map(|r| r.end).chain(tests.iter().map(|(_, r)| r.end)).max().unwrap_or(s.line);
+        if let Some(first) = s.on.iter().map(|b| b.line).filter(|l| *l > last).min() {
+            closed = first;
+            while closed - 1 > last && (self.lines[closed - 2].trim().is_empty() || self.lines[closed - 2].trim_start().starts_with("//")) {
+                closed -= 1;
+            }
+        }
+        self.rows(&s.kind, &[], rows, &want, s.line, closed)?;
+        for (b, want) in &theirs {
+            self.branch(s, b, want.as_ref())?;
+        }
+        let new: Vec<&(String, Mapping)> = raw.into_iter().flatten().filter(|(k, _)| !s.on.iter().any(|b| b.on.to_string() == *k)).collect();
+        for (k, m) in new {
+            let pad = self.step.clone();
+            let mut with = vec![format!("{pad}{k} {{")];
+            with.extend(self.lines_of(&s.kind, &in_words(m.clone()), &format!("{pad}{pad}"))?);
+            with.push(format!("{pad}}}"));
+            self.changes.push(Change { from: s.end - 1, to: s.end - 1, with });
+        }
         for (title, r) in &tests {
             match want_tests.get(title.as_str()) {
                 None => self.change(r.line, r.end, Vec::new()),
@@ -203,13 +382,57 @@ impl Editor<'_> {
             }
         }
         let mut with = Vec::new();
-        for (k, v) in want_tests.iter().filter(|(k, _)| !tests.iter().any(|(t, _)| *k == &Value::from(t.as_str()))) {
+        for (k, v) in want_tests.iter().filter(|(k, _)| !tests.iter().map(|(t, _)| t).chain(&elsewhere).any(|t| *k == &Value::from(t.as_str()))) {
             with.extend(self.a_test(k.as_str().unwrap_or_default(), v, &self.step.clone())?);
         }
         if !with.is_empty() {
-            self.changes.push(Change { from: s.end - 1, to: s.end - 1, with });
+            self.changes.push(Change { from: closed - 1, to: closed - 1, with });
         }
         Ok(())
+    }
+
+    /// The lines of a block's settings, and a package's tests, written out from `pad` in.
+    fn lines_of(&self, kind: &str, want: &Mapping, pad: &str) -> Result<Vec<String>, Mistake> {
+        let mut out = Vec::new();
+        for (k, v) in want {
+            match (k.as_str().unwrap_or_default(), v) {
+                ("test", Value::Mapping(tests)) if kind == "package" => {
+                    for (t, v) in tests {
+                        out.extend(self.a_test(t.as_str().unwrap_or_default(), v, pad)?);
+                    }
+                }
+                (k, v) => out.extend(self.setting(kind, &[], k, v, pad, None)?),
+            }
+        }
+        Ok(out)
+    }
+
+    /// An `on` block as `want`; None: it goes.
+    fn branch(&mut self, s: &Section, b: &on::Branch, want: Option<&Mapping>) -> Result<(), Mistake> {
+        let Some(want) = want else {
+            self.change(b.line, b.end, Vec::new());
+            return Ok(());
+        };
+        let (tests, rows) = split_tests(&b.rows)?;
+        let mut had = settings(&rows, &|name, n, line| word(&s.kind, name, n, line))?;
+        if let (Value::Mapping(m), false) = (&mut had, tests.is_empty()) {
+            let tests = tests.iter().map(|(t, r)| Ok((t.as_str().into(), super::a_test(t, &r.values[1], r.line)?))).collect::<Result<Mapping, Mistake>>()?;
+            m.insert("test".into(), tests.into());
+        }
+        if had.as_mapping() == Some(want) {
+            return Ok(());
+        }
+        let pad = self.indent(b.line);
+        // One on a line, or with other tests: written out.
+        if b.line == b.end || had.get("test") != want.get("test") {
+            let mut with = vec![format!("{pad}{} {{", b.on)];
+            with.extend(self.lines_of(&s.kind, want, &format!("{pad}{}", self.step))?);
+            with.push(format!("{pad}}}{}", self.comments[b.end - 1]));
+            self.change(b.line, b.end, with);
+            return Ok(());
+        }
+        let want: Mapping = want.iter().filter(|(k, _)| tests.is_empty() || *k != "test").map(|(k, v)| (k.clone(), v.clone())).collect();
+        self.rows(&s.kind, &[], &rows, &want, b.line, b.end)
     }
 
     /// `user ada { }`: written out when it gets something.
@@ -424,7 +647,17 @@ impl Editor<'_> {
     }
 
     /// Every package the file is to name: its address, what YAML has there, and under which word.
-    fn named(&self, want: &Mapping) -> Vec<(String, String, String)> {
+    fn named(&self, wants: &[&Mapping]) -> Vec<(String, String, String)> {
+        let mut out: Vec<(String, String, String)> = Vec::new();
+        for n in wants.iter().flat_map(|w| self.named_in(w)) {
+            if !out.contains(&n) {
+                out.push(n);
+            }
+        }
+        out
+    }
+
+    fn named_in(&self, want: &Mapping) -> Vec<(String, String, String)> {
         let mut out: Vec<(String, String, String)> = Vec::new();
         let mut add = |word: &str, v: &Value| {
             let l: Vec<&Value> = v.as_sequence().map_or_else(|| vec![v], |l| l.iter().collect());
@@ -460,11 +693,11 @@ impl Editor<'_> {
 
     /// The imports for what's new in the lists: from a source, a repository or a folder, by a name
     /// that's free. (What the file writes with its source in front already stays so.)
-    fn needed(&mut self, direct: &std::collections::HashSet<String>, want: &Mapping) {
-        let named = self.named(want);
+    fn needed(&mut self, direct: &std::collections::HashSet<String>, wants: &[&Mapping]) {
+        let named = self.named(wants);
         let (kind, title) = (self.kind.clone(), self.title.clone());
         let is = |i: &Import, n: &(String, String, String)| i.address == n.0 || in_yaml(&kind, &title, &n.2, &i.address) == n.1;
-        let mut taken: std::collections::HashSet<String> = self.imports.iter().filter(|i| named.iter().any(|n| is(i, n))).map(|i| i.here.clone()).collect();
+        let mut taken: std::collections::HashSet<String> = self.imports.iter().filter(|i| self.kept.contains(&i.here) || named.iter().any(|n| is(i, n))).map(|i| i.here.clone()).collect();
         let mut new: Vec<(String, Vec<String>)> = Vec::new();
         for n in named {
             if direct.contains(&n.1) || self.imports.iter().any(|i| is(i, &n)) {
@@ -475,7 +708,7 @@ impl Editor<'_> {
             let source = from.trim_start_matches(['.', '/']).rsplit('/').next().filter(|s| !s.is_empty()).unwrap_or("other").to_string();
             let Some(here) = [short.clone(), format!("{short}-{source}"), there.clone()].into_iter().find(|h| bare(h) && !taken.contains(h)) else { continue };
             taken.insert(here.clone());
-            let line = if here == there { there } else { format!("{there} as {here}") };
+            let line = if here == own_name(&from, &there) { there } else { format!("{there} as {here}") };
             match new.iter_mut().find(|(f, _)| *f == from) {
                 Some((_, l)) => l.push(line),
                 None => new.push((from, vec![line])),
@@ -523,9 +756,9 @@ impl Editor<'_> {
     }
 
     /// Imports nothing uses any more go, as an unused one is a mistake.
-    fn unused(&mut self, want: &Mapping) {
-        let named = self.named(want);
-        let listed = |i: &Import| named.iter().any(|n| i.address == n.0 || in_yaml(&self.kind, &self.title, &n.2, &i.address) == n.1);
+    fn unused(&mut self, wants: &[&Mapping]) {
+        let named = self.named(wants);
+        let listed = |i: &Import| self.kept.contains(&i.here) || named.iter().any(|n| i.address == n.0 || in_yaml(&self.kind, &self.title, &n.2, &i.address) == n.1);
         let gone: Vec<Import> = self.imports.iter().filter(|i| i.line > 0 && !listed(i)).cloned().collect();
         let mut whole = std::collections::BTreeSet::new();
         for i in &gone {
@@ -736,7 +969,7 @@ fn matched<'a>(had: &[Value], want: &'a [Value]) -> (Vec<Option<&'a Value>>, Vec
 
 /// Whether `s` can be written without quotes.
 pub fn bare(s: &str) -> bool {
-    s.chars().next().is_some_and(|c| c.is_alphanumeric() || "_~./@+".contains(c)) && !s.starts_with("//") && !s.contains(|c: char| c.is_whitespace() || c.is_control() || "{}[]\"`".contains(c)) && !["true", "false", "none", "secret", "gvariant"].contains(&s)
+    s.chars().next().is_some_and(|c| c.is_alphanumeric() || "_~./@+*".contains(c)) && !s.starts_with("//") && !s.contains(|c: char| c.is_whitespace() || c.is_control() || "{}[]\"`".contains(c)) && !["true", "false", "none", "secret", "gvariant"].contains(&s)
 }
 
 pub fn name(s: &str) -> String {

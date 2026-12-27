@@ -30,7 +30,7 @@ user ada {
 }
 ```
 
-The language has no variables, functions, conditions or loops, and no evaluation step.
+The language has no variables, functions, expressions or loops, and no evaluation step. Its only condition is [`on`](#conditions), which tests the system, the processor or the computer's name.
 
 ## Syntax
 
@@ -81,9 +81,12 @@ user ada {
 | `cask`, `formula` | Homebrew apps and tools. |
 | `appstore` | Mac App Store apps. |
 | `pypi`, `npm`, `crates`, `go`, `gem`, `dotnet`, `hackage`, `luarocks` | Language registries ([more](https://namios.dev/docs/nami/language-tools)). |
+| `swift` | Swift packages' programs, by repository ([more](https://namios.dev/docs/nami/language-tools#swift-packages)): `from swift import github.com/nicklockwood/SwiftFormat as swiftformat`. |
+| `conda` | Packages from conda-forge ([more](https://namios.dev/docs/nami/conda)): `from conda import ffmpeg`. |
+| `github`, `gitlab`, `forgejo` | Prebuilt programs from a repository's releases ([more](https://namios.dev/docs/nami/releases)): `from github import sharkdp/bat`. The name is the repository's. |
 | `nami` | nami's own packages, such as `namios` and `printing`. |
 | `./packages` | A local folder. |
-| `github.com/ada/nami-packages` | A GitHub repository. |
+| `github.com/ada/nami-packages` | The nami packages in a GitHub repository. |
 
 ## Versions
 
@@ -110,6 +113,86 @@ user ada {
 In Homebrew's names, `@` is part of the name: `from cask import temurin@21 as java`.
 
 `nami.lock`, next to the file, pins each package to an exact build and each repository to a commit. Updates change it. Commit both files.
+
+## Conditions
+
+An `on` block contains lines for some computers:
+
+`~/.config/nami/user.nami`
+
+```hcl
+from nixpkgs import {
+  ripgrep
+  wl-clipboard
+}
+from cask import rectangle
+
+user ada {
+  packages {
+    ripgrep
+  }
+  on macos {
+    packages {
+      rectangle
+    }
+  }
+  on linux {
+    packages {
+      wl-clipboard
+    }
+  }
+  on host laptop {
+    environment {
+      SCALE "2"
+    }
+  }
+}
+```
+
+| Condition | Holds on |
+|---|---|
+| `macos`, `linux` | That system. |
+| `arm`, `x86` | That processor. |
+| `macos arm`, `linux x86` | That system on that processor. The system goes first. |
+| `host laptop` | The computer named `laptop`. In a `system laptop` block and the files it includes, the name is the block's. Otherwise it is the output of `hostname`, on macOS without `.local`. |
+
+Nothing else can be tested: no installed programs, environment variables, time or network. Another word is an error that lists the conditions.
+
+**Placement.** Directly inside a `user`, `system`, `project`, `package` or `setup` block. The `on` block takes the same keywords as that block. An `on` block cannot contain another `on`, and there is no `else`. Each condition is written once per file.
+
+**Merge.** An `on` block only adds to the block it is in:
+
+- Sets are united.
+- Blocks are merged by key.
+- A package's version and its settings are merged: `nodejs` and `nodejs 22` are `nodejs 22`.
+- Two different values for one key are an error that names both lines. This applies to the main block and an `on` block, and to two `on` blocks that can hold on the same computer, such as `on macos` and `on arm`. An ordered list is one value.
+
+**Checks.** `nami check` and `nami apply` check every `on` block on every computer: syntax, keywords, types, imports and conflicts. An import used only in an `on` block counts as used. A source without packages for the block's computers is an error: `appstore` in `on linux`, `flathub` in `on macos`, `aur` in `on macos` and `on arm`. Names of packages are looked up in one catalog, that of this computer's system and processor. [`--for`](#check-for-another-computer) uses another.
+
+**Lock file.** `nami.lock` has a part for each system and processor. An apply changes only the part of the computer it runs on. It keeps the pins of `on` blocks for other computers, including `on host` blocks for a computer of the same system. The same file and `nami.lock` therefore give the same result on computers with the same system, processor and name.
+
+**Edits.** `nami install` and `nami config` write new lines in the main block, and change an existing line where it is. `nami remove` removes a package from each block that holds on this computer. For a package that only another computer's block lists, it prints the line and changes nothing.
+
+YAML files have no `on`.
+
+### Check for another computer
+
+```sh
+nami check --for macos-arm
+nami apply --plan --for macos-arm
+nami apply --plan --for-host laptop
+```
+
+`--for` takes `linux-x86`, `linux-arm`, `macos-x86` or `macos-arm`. `--for-host` takes a computer's name. Both can be combined. For another system or processor without `--for-host`, no `on host` block holds.
+
+| Command | Result |
+|---|---|
+| `nami check --for` | The file's errors on that computer. Package names are looked up in that system's catalog. |
+| `nami apply --plan --for` | The packages, services and files that the file has there. For each package, the version in `nami.lock`, or for nixpkgs the version in that system's catalog. |
+
+nami downloads the other system's catalog for these commands only, verifies its signature and keeps it in the cache. Without the catalog, a warning says that nixpkgs' names are not checked.
+
+These commands do not build, do not write `nami.lock`, and do not look up versions from other sources than nixpkgs. The plan has no hash, effects or downloads, and cannot be applied: run `nami apply --plan` on a computer of that kind.
 
 ## Block kinds
 

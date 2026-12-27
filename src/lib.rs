@@ -9,7 +9,9 @@
 mod all;
 pub use all::in_text as mistakes;
 mod edit;
-pub use edit::{bare, name, places, put, quote};
+pub use edit::{bare, name, places, put, put_raw, quote};
+mod on;
+pub use on::{has_on, host_is, is_on, kinds_of_computer, names_its_computer, not_there, on_at, other_computers, other_computers_of, parts, places_elsewhere, raw, raw_places, same_sets, seen_here, Facts};
 
 use serde_yaml::value::{Tag, TaggedValue};
 use serde_yaml::{Mapping, Value};
@@ -69,7 +71,7 @@ const LISTS: [&[&str]; 15] = [
 ];
 /// And further in, by where they are (`*`: whichever name): every list of nami's own. A list in
 /// another program's settings is in `[ ]`.
-const INNER_SETS: [&[&str]; 29] = [
+const INNER_SETS: [&[&str]; 31] = [
     &["packages", "*", "with"],
     &["services", "*", "packages"],
     &["services", "*", "after"],
@@ -82,6 +84,8 @@ const INNER_SETS: [&[&str]; 29] = [
     &["users", "*", "exclude"],
     &["users", "*", "ssh-key"],
     &["tasks", "*", "depends"],
+    &["tasks", "*", "inputs"],
+    &["tasks", "*", "outputs"],
     &["authentication", "all"],
     &["boot", "microcode"],
     &["boot", "initrd-programs"],
@@ -106,7 +110,40 @@ const AGENT_SETS: [&str; 2] = ["allow", "sources"];
 const PACKAGES: [&str; 9] = ["packages", "exclude", "requires", "runtime-requires", "desktop", "login-screen", "kernel", "extends", "tools"];
 /// Where a package can come from besides a folder and a repository, by the name it's imported
 /// from: nami's own, nixpkgs, and the others, which YAML has in front (`flathub:org.gimp.GIMP`).
-const SOURCES: [&str; 15] = ["nami", "nixpkgs", "flathub", "aur", "cask", "formula", "appstore", "pypi", "npm", "crates", "go", "gem", "dotnet", "hackage", "luarocks"];
+const SOURCES: [&str; 20] = ["nami", "nixpkgs", "flathub", "aur", "cask", "formula", "appstore", "pypi", "npm", "crates", "go", "gem", "dotnet", "hackage", "luarocks", "swift", "conda", "github", "gitlab", "forgejo"];
+/// Of those, where a program is a repository's releases: `from github import sharkdp/bat`.
+const FORGES: [&str; 3] = ["github", "gitlab", "forgejo"];
+
+/// Whether `name` is a repository as `source` has them: GitHub's owner/repo, GitLab's
+/// group/project (a group can have groups), and a Forgejo server's with the server first.
+fn is_repo(source: &str, name: &str) -> bool {
+    let parts: Vec<&str> = name.split('/').collect();
+    let ok = |p: &&str| !p.is_empty() && **p != *"." && **p != *".." && p.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b));
+    parts.iter().all(ok)
+        && match source {
+            "github" => parts.len() == 2,
+            "gitlab" => parts.len() >= 2,
+            _ => parts.len() == 3 && parts[0].contains('.'),
+        }
+}
+
+/// The name an import has in the file without `as`: a repository's own, `sharkdp/bat` being
+/// bat; any other source's name as it is.
+fn own_name<'a>(source: &str, name: &'a str) -> &'a str {
+    if FORGES.contains(&source) { name.rsplit('/').next().unwrap_or(name) } else { name }
+}
+
+/// What's wrong with `name` from one of [`FORGES`], and how it's written.
+fn not_a_repo(line: usize, source: &str, name: &str) -> Mistake {
+    if let ("github", Some((repo, package))) = (source, name.split_once("/packages/")) {
+        return hinted(line, format!("from github imports a repository's releases, written owner/repo, and {name} is a package in one"), format!("A package in a repository: from github.com/{repo} import {package}"));
+    }
+    match source {
+        "github" => hinted(line, format!("{name} isn't a repository on GitHub"), "Its releases are imported as owner/repo: from github import sharkdp/bat"),
+        "gitlab" => hinted(line, format!("{name} isn't a project on GitLab"), "Its releases are imported as group/project: from gitlab import gitlab-org/cli as glab"),
+        _ => hinted(line, format!("{name} doesn't say its server"), "Forgejo runs on many: from forgejo import codeberg.org/owner/repo"),
+    }
+}
 /// Words with another name in YAML.
 const YAML: [(&str, &str); 6] = [("runtime-requires", "runtime-deps"), ("exclude", "without"), ("environment", "env"), ("requires", "deps"), ("authentication", "login"), ("build-environment", "build-env")];
 /// YAML's names, for whoever writes one here.
@@ -168,7 +205,8 @@ const AT_IN_NAMES: [&str; 2] = ["cask", "formula"];
 /// A package's name or address, and the version after its `@`. (`npm:@scope/tool` has none; a
 /// repository's `@ref`, a folder's name and Homebrew's names are something else.)
 pub fn versioned(s: &str) -> Option<(&str, &str)> {
-    let source = s.split_once(':').is_none_or(|(from, _)| SOURCES.contains(&from) && !AT_IN_NAMES.contains(&from));
+    // (`github:owner/repo@v2#tool` is a commit of the repository, `github:owner/repo@2` a release.)
+    let source = s.split_once(':').is_none_or(|(from, rest)| SOURCES.contains(&from) && !AT_IN_NAMES.contains(&from) && (from != "github" || is_repo(from, rest.split('@').next().unwrap_or(rest))));
     s.rsplit_once('@').filter(|(n, v)| source && !n.is_empty() && !n.ends_with([':', '/']) && !n.starts_with(['.', '/', '~']) && !v.is_empty() && !v.contains(['/', ':', '#']))
 }
 
@@ -184,6 +222,12 @@ pub const GENERATED: &str = "// Generated by nami from ";
 #[allow(dead_code)]
 pub fn kinds() -> &'static [&'static str] {
     &KINDS
+}
+
+/// Whether packages can be imported `from <name>`, one of nami's sources.
+#[allow(dead_code)] // (nami's import.)
+pub fn is_source(name: &str) -> bool {
+    SOURCES.contains(&name)
 }
 
 /// The word here for a key of nami's (`without`: exclude), and back.
@@ -396,6 +440,10 @@ struct Item {
 struct Reader {
     tokens: Vec<At>,
     at: usize,
+    /// How many blocks in it is, and whether the file's own can have an `on`; those it had.
+    deep: usize,
+    takes_on: bool,
+    on: Vec<on::Branch>,
 }
 
 impl Reader {
@@ -437,13 +485,22 @@ impl Reader {
         })
     }
     fn rows(&mut self, opened: usize) -> Result<Vec<Row>, Mistake> {
+        self.deep += 1;
         let mut out = Vec::new();
         loop {
             self.skip();
-            let name_to = self.here().to;
+            let (name_from, name_to) = (self.here().from, self.here().to);
             let (t, line) = self.next();
             let name = match t {
-                Token::Mark('}') => return Ok(out),
+                Token::Mark('}') => {
+                    self.deep -= 1;
+                    return Ok(out);
+                }
+                Token::Word(w) if w == "on" && self.deep == 1 && self.takes_on => {
+                    let b = self.on(line, name_from)?;
+                    self.on.push(b);
+                    continue;
+                }
                 Token::Eof => return Err(mistake(opened, "this { is never closed")),
                 Token::Word(w) => Node::Word(w),
                 Token::Text(s) => Node::Text(s),
@@ -488,7 +545,7 @@ impl Reader {
 /// How a package at `address` is imported: from where, its name there, and the name to give it
 /// here. None for one that needs no import, or can't be.
 pub fn import_of(address: &str) -> Option<(String, String, String)> {
-    let (from, name) = if let Some((source, name)) = address.split_once(':').filter(|(s, _)| SOURCES.contains(s)) {
+    let (from, name) = if let Some((source, name)) = address.split_once(':').filter(|(s, n)| SOURCES.contains(s) && (*s != "github" || is_repo(s, n.split('@').next().unwrap_or(n)))) {
         (source.to_string(), name)
     } else if let Some(rest) = address.strip_prefix("github:") {
         let (repo, name) = rest.split_once("/packages/").filter(|(repo, n)| repo.split('/').count() == 2 && !n.contains(['/', '@', '#']))?;
@@ -502,7 +559,9 @@ pub fn import_of(address: &str) -> Option<(String, String, String)> {
         return None;
     }
     // org.gimp.GIMP is gimp; @scope/tool@3, golang.org/x/tools/gopls and owner/tap/app their last part.
-    let last = name.rsplit('/').next().unwrap_or(name);
+    // (A Go module's /v4 is its version: github.com/mikefarah/yq/v4 is yq.)
+    let major = |p: &str| from == "go" && p.strip_prefix('v').is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
+    let last = name.rsplit('/').find(|p| !major(p)).unwrap_or(name);
     // (Homebrew's temurin@21 is temurin-21.)
     let last = if AT_IN_NAMES.contains(&from.as_str()) { last.replace('@', "-") } else { last.split('@').next().unwrap_or(last).to_string() };
     let last = last.as_str();
@@ -521,6 +580,17 @@ fn import(r: &mut Reader, line: usize) -> Result<Vec<(String, String, usize)>, M
         _ => None,
     } };
     if address("x").is_none() {
+        // (A forge's address where its word goes.)
+        let releases = match source.split_once('/') {
+            _ if source == "github.com" => Some("from github import owner/repo".to_string()),
+            _ if source == "gitlab.com" => Some("from gitlab import group/project".to_string()),
+            Some(("gitlab.com", repo)) => Some(format!("from gitlab import {repo}")),
+            Some((host, repo)) if host.contains('.') && host != "github.com" && is_repo("forgejo", &source) => Some(format!("from forgejo import {host}/{repo}")),
+            _ => None,
+        };
+        if let Some(r) = releases {
+            return Err(hinted(line, format!("{source} isn't somewhere nami imports from"), format!("A repository's releases: {r}")));
+        }
         return Err(hinted(line, format!("{source} isn't somewhere nami imports from"), format!("A folder is written ./desktops, a repository github.com/owner/name, and the others are {}.", SOURCES.join(", "))));
     }
     if r.next().0 != Token::Word("import".into()) {
@@ -545,7 +615,10 @@ fn import(r: &mut Reader, line: usize) -> Result<Vec<(String, String, usize)>, M
         if let Some((n, v)) = versioned(&name).filter(|_| !AT_IN_NAMES.contains(&source.as_str())) {
             return Err(version(n.rsplit('/').next().unwrap_or(n), v));
         }
-        let mut here = name.clone();
+        if FORGES.contains(&source.as_str()) && !is_repo(&source, &name) {
+            return Err(not_a_repo(at, &source, &name));
+        }
+        let mut here = own_name(&source, &name).to_string();
         if *r.peek() == Token::Word("as".into()) {
             r.at += 1;
             let Token::Word(w) = r.next().0 else { return Err(mistake(at, format!("{name} as what?"))) };
@@ -734,7 +807,11 @@ fn under(path: &[&str], k: &str, n: &Node, line: usize) -> Result<Value, Mistake
 struct Section {
     kind: String,
     title: String,
+    /// Its own lines, without its `on` blocks.
     body: Node,
+    on: Vec<on::Branch>,
+    /// The names its own lines have by an import.
+    uses: std::collections::HashSet<String>,
     line: usize,
     end: usize,
     /// Where its title is on its line.
@@ -759,7 +836,7 @@ struct File {
 }
 
 fn file(src: &str) -> Result<File, Mistake> {
-    let mut r = Reader { tokens: tokens(src)?, at: 0 };
+    let mut r = Reader { tokens: tokens(src)?, at: 0, deep: 0, takes_on: false, on: Vec::new() };
     let mut out = File { imports: Vec::new(), sections: Vec::new(), direct: Default::default() };
     loop {
         r.skip();
@@ -797,22 +874,30 @@ fn file(src: &str) -> Result<File, Mistake> {
         if out.sections.iter().any(|s| s.title == title) {
             return Err(mistake(line, format!("there's a test {title:?} already")));
         }
+        r.takes_on = on::takes_on(&kind);
         let mut body = r.value()?;
+        let mut on = std::mem::take(&mut r.on);
         if let Node::Rows(rows) = &mut body {
+            on::not_in(&kind, rows)?;
             rows.iter_mut().for_each(by_name);
         }
+        on.iter_mut().for_each(|b| b.rows.iter_mut().for_each(by_name));
         if kind != "test" && !matches!(body, Node::Rows(_)) {
             return Err(mistake(line, format!("{kind} {title} needs a {{ on its line")));
         }
-        out.sections.push(Section { kind, title, body, line, end: r.ended(), title_at });
+        out.sections.push(Section { kind, title, body, on, uses: Default::default(), line, end: r.ended(), title_at });
     }
-    let mut used = std::collections::HashSet::new();
+    let loose = src.starts_with(GENERATED);
     for s in out.sections.iter_mut().filter(|s| s.kind != "test") {
         if let Node::Rows(rows) = &mut s.body {
-            resolve(&s.kind, &s.title, src.starts_with(GENERATED), rows, &out.imports, &mut used, &mut out.direct)?;
+            resolve(&s.kind, &s.title, loose, rows, &out.imports, &mut s.uses, &mut out.direct)?;
+        }
+        for b in &mut s.on {
+            resolve(&s.kind, &s.title, loose, &mut b.rows, &out.imports, &mut b.uses, &mut out.direct)?;
         }
     }
-    match out.imports.iter().find(|i| !used.contains(&i.here)) {
+    let used = |i: &Import| out.sections.iter().any(|s| s.uses.contains(&i.here) || s.on.iter().any(|b| b.uses.contains(&i.here)));
+    match out.imports.iter().find(|i| !used(i)) {
         Some(i) => Err(hinted(i.line, format!("{} is imported and never used", i.here), "List it under packages, or take the import out.")),
         None => Ok(out),
     }
@@ -830,7 +915,8 @@ fn by_name(r: &mut Row) {
     }
 }
 
-/// The file as the value its YAML would be.
+/// The file as the value its YAML would be, on the computer it's read for ([`Facts::now`]). What's
+/// wrong in an `on` block is said on every computer.
 pub fn from_str(src: &str) -> Result<Value, Mistake> {
     let f = file(src)?;
     let mut out = Mapping::new();
@@ -840,25 +926,41 @@ pub fn from_str(src: &str) -> Result<Value, Mistake> {
             continue;
         }
         let Node::Rows(rows) = &s.body else { continue };
-        let (tests, rows) = split_tests(rows)?;
-        if let Some((_, row)) = tests.first().filter(|_| s.kind != "package") {
-            return Err(hinted(row.line, format!("a {} has no tests of its own", s.kind), "What to check on a computer goes in a checks.nami, next to a package."));
+        if s.on.is_empty() {
+            out.extend(mapping_of(&s.kind, &s.title, rows)?);
+            continue;
         }
-        let Value::Mapping(body) = settings(&rows, &|name, n, line| word(&s.kind, name, n, line))? else { continue };
-        if let Some(key) = titled(&s.kind, |k| body.contains_key(k)).filter(|_| !s.title.is_empty()) {
-            out.insert(key.into(), s.title.as_str().into());
+        mapping_of(&s.kind, "", rows)?;
+        for b in &s.on {
+            mapping_of(&s.kind, "", &b.rows)?;
         }
-        for (k, v) in body {
-            out.insert(yaml_key(k.as_str().unwrap_or_default()).into(), v);
-        }
-        if !tests.is_empty() {
-            let tests = tests.iter().map(|(title, r)| Ok((title.as_str().into(), a_test(title, &r.values[1], r.line)?))).collect::<Result<Mapping, Mistake>>()?;
-            out.insert("test".into(), tests.into());
-        }
-        one_list(&mut out);
-        inner_words(&mut out, false);
+        s.agrees()?;
+        out.extend(mapping_of(&s.kind, &s.title, &s.rows_on(&s.facts())?)?);
     }
     Ok(Value::Mapping(out))
+}
+
+/// The lines of a `kind` block named `title`, as YAML would have them.
+fn mapping_of(kind: &str, title: &str, rows: &[Row]) -> Result<Mapping, Mistake> {
+    let mut out = Mapping::new();
+    let (tests, rows) = split_tests(rows)?;
+    if let Some((_, row)) = tests.first().filter(|_| kind != "package") {
+        return Err(hinted(row.line, format!("a {kind} has no tests of its own"), "What to check on a computer goes in a checks.nami, next to a package."));
+    }
+    let Value::Mapping(body) = settings(&rows, &|name, n, line| word(kind, name, n, line))? else { return Ok(out) };
+    if let Some(key) = titled(kind, |k| body.contains_key(k)).filter(|_| !title.is_empty()) {
+        out.insert(key.into(), title.into());
+    }
+    for (k, v) in body {
+        out.insert(yaml_key(k.as_str().unwrap_or_default()).into(), v);
+    }
+    if !tests.is_empty() {
+        let tests = tests.iter().map(|(title, r)| Ok((title.as_str().into(), a_test(title, &r.values[1], r.line)?))).collect::<Result<Mapping, Mistake>>()?;
+        out.insert("test".into(), tests.into());
+    }
+    one_list(&mut out);
+    inner_words(&mut out, false);
+    Ok(out)
 }
 
 /// What a block's title is: the computer's name, or a built package's. (One that only sets things
@@ -1168,6 +1270,30 @@ mod tests {
         (m.line, m.message)
     }
 
+    /// A program from a repository's releases, and what's in a repository, told apart.
+    #[test]
+    fn releases_and_whats_in_a_repository() {
+        let v = from_str("from github import sharkdp/bat\nfrom gitlab import gitlab-org/cli as glab\nfrom forgejo import codeberg.org/mergiraf/mergiraf\nfrom github.com/ada/nami-packages import fzf\n\nuser ada {\n\tpackages {\n\t\tbat\n\t\tglab 1.50\n\t\tmergiraf\n\t\tfzf\n\t}\n}\n").unwrap();
+        assert_eq!(v, yaml("packages:\n  - github:sharkdp/bat\n  - gitlab:gitlab-org/cli: \"1.50\"\n  - forgejo:codeberg.org/mergiraf/mergiraf\n  - github:ada/nami-packages/packages/fzf\n"));
+        let hint = |import: &str| {
+            let m = from_str(&format!("{import}\nuser ada {{\n\tpackages {{\n\t\tx\n\t}}\n}}\n")).unwrap_err();
+            format!("{} | {}", m.message, m.hint.unwrap_or_default())
+        };
+        assert_eq!(hint("from github import ada/nami-packages/packages/x"), "from github imports a repository's releases, written owner/repo, and ada/nami-packages/packages/x is a package in one | A package in a repository: from github.com/ada/nami-packages import x");
+        assert!(hint("from github import bat").contains("bat isn't a repository on GitHub | Its releases are imported as owner/repo"));
+        assert!(hint("from forgejo import owner/repo").contains("doesn't say its server"));
+        assert!(hint("from gitlab import cli").contains("isn't a project on GitLab"));
+        assert!(hint("from github.com import sharkdp/bat").contains("A repository's releases: from github import owner/repo"));
+        assert!(hint("from gitlab.com/gitlab-org/cli import glab").contains("from gitlab import gitlab-org/cli"));
+        assert!(hint("from codeberg.org/mergiraf/mergiraf import mergiraf").contains("from forgejo import codeberg.org/mergiraf/mergiraf"));
+        assert!(hint("from github import sharkdp/bat@0.27").contains("an import has no version | It goes where the package is listed: bat 0.27"));
+        // On a line: a release's version, a repository's commit.
+        assert_eq!(versioned("github:sharkdp/bat@0.27"), Some(("github:sharkdp/bat", "0.27")));
+        assert_eq!(versioned("github:alice/os/gaming.nami@v2"), None);
+        assert_eq!(versioned("github:acme/tools@v2#greet"), None);
+        assert_eq!(import_of("github:ada/tools/packages/lint"), Some(("github.com/ada/tools".into(), "lint".into(), "lint".into())));
+    }
+
     #[test]
     fn a_computer_is_the_value_its_yaml_is() {
         let here = r#"
@@ -1285,6 +1411,9 @@ system laptop {
         assert!(t.contains("from flathub import {\n\torg.gimp.GIMP as gimp\n\torg.inkscape.Inkscape as inkscape\n}\n"), "{t}");
         let t = with(&["github:ada/tools/packages/lint", "go:golang.org/x/tools/gopls"]);
         assert!(t.contains("from nixpkgs import git\nfrom github.com/ada/tools import lint\nfrom go import golang.org/x/tools/gopls as gopls\n\nuser ada"), "{t}");
+        // A repository's releases: by the repository's name, with no `as`.
+        let t = with(&["github:sharkdp/bat", "gitlab:group/sub/tool", "forgejo:codeberg.org/mergiraf/mergiraf", "github:acme/tools#greet"]);
+        assert!(t.contains("from github import sharkdp/bat\nfrom gitlab import group/sub/tool\nfrom forgejo import codeberg.org/mergiraf/mergiraf\n\nuser ada") && t.contains("\t\tbat\n\t\ttool\n\t\tmergiraf\n\t\tgithub:acme/tools#greet\n"), "{t}");
         // Its name is taken: one that says where it's from.
         let t = with(&["aur:git", "cask:git"]);
         assert!(t.contains("from aur import git as git-aur\nfrom cask import git as git-cask\n"), "{t}");
@@ -1511,10 +1640,15 @@ system laptop {
         }
     }
 
+    /// What nami says of its own packages, the same for every test: it's said once.
+    pub fn an_index() {
+        ours_are(|n| ["base", "docker", "vscode"].contains(&n), |n| n == "docker", |n| n != "base");
+    }
+
     /// A program nixpkgs has comes with the setup nami has for it, unless the file leaves that out.
     #[test]
     fn a_program_and_its_setup() {
-        ours_are(|n| ["base", "docker", "vscode"].contains(&n), |n| n == "docker", |n| n != "base");
+        an_index();
         let with = "from nami import base\nfrom nixpkgs import docker\n\nsystem x {\n\tpackages {\n\t\tbase\n\t\tdocker\n\t}\n}\n";
         let alone = with.replace("\t\tdocker\n", "\t\tdocker {\n\t\t\texclude setup\n\t\t}\n");
         let (v, w) = (yaml("hostname: x\npackages: [base, docker]\n"), yaml("hostname: x\npackages: [base, 'nixpkgs:docker']\n"));

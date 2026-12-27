@@ -1,0 +1,22 @@
+// One file for a Mac and a Linux computer: on blocks hold what only one of them has.
+from nixpkgs import {
+	ripgrep
+	wl-clipboard
+}
+from cask import rectangle
+
+user ada {
+	packages {
+		ripgrep
+	}
+	on macos {
+		packages {
+			rectangle
+		}
+	}
+	on linux {
+		packages {
+			wl-clipboard
+		}
+	}
+}
