@@ -50,9 +50,9 @@ system laptop {
 - `{ }` holds unordered, unique names. `[ ]` holds ordered values: `cargo-flags ["--features" "pcre2"]`.
 - `//` starts a comment.
 
-## One condition, no loops
+## Conditions
 
-The file is data. nami reads it and does not run it. There are no variables, loops or functions. `on` selects lines by system, processor or computer name:
+An `on` block adds lines on some computers:
 
 ```hcl
 user ada {
@@ -72,20 +72,14 @@ user ada {
 }
 ```
 
-| Property | Reason |
+| Condition | Holds on |
 |---|---|
-| Checked in full | `nami check` reads every `on` block on every computer: syntax, keys, types and imports. In a language with evaluated conditions, an error in a branch can appear only on the computer that takes it. |
-| One line, one effect | An `on` block only adds. A key with two values is an error that names both lines. `nami why` names the line of each package, file and service. |
-| Editable by programs | `nami install`, the nami app and agents change single lines and keep comments, layout and `on` blocks. The result of a loop has no line to change. |
-| Same input, same result | `on` tests three fixed facts: the system, the processor and the computer's name. With `nami.lock`, they determine the result. A file cannot read the time, the network, environment variables or installed programs. |
+| `on macos`, `on linux` | That system |
+| `on arm`, `on x86` | That processor |
+| `on linux arm` | That system on that processor |
+| `on host laptop` | The computer named `laptop` |
 
-The cost is repetition. Instead of a loop or another condition:
-
-| Case | Write |
-|---|---|
-| The same packages in several files | A [shared set](https://namios.dev/docs/nami/config-repos), listed in each file |
-| Computers that differ | `on` for a few lines, a folder for each computer in a [config repo](https://namios.dev/docs/nami/config-repos) for more |
-| Generated configuration | A program in any language writes the file. `nami check` validates it. |
+Two values for one name are an error. There is no `else`, and an `on` block can't contain another. The language has no variables, functions or loops. `nami check` checks the `on` blocks of every computer.
 
 ## Static checks
 
