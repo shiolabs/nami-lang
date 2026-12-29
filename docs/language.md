@@ -283,7 +283,21 @@ The role contract is unstable: names and parameters can change in any release.
 | `lock-screen` | `command` | The command that locks the screen. |
 | `notifications` | none | Owns the D-Bus name `org.freedesktop.Notifications`. |
 
-A desktop has exactly one package for each of the four roles. The package can fill them itself or list packages that do. nami rejects a role with no package or with two before it installs anything. The packages that system.nami lists count too; `exclude` omits one of two.
+A desktop has exactly one package for each of the four roles. The package can fill them itself or list packages that do. nami rejects a role with no package or with two before it installs anything. The packages that system.nami lists count too.
+
+In system.nami, `compositor`, `shell`, `lock-screen` and `notifications` select the package for one role in place of the desktop's own. nami installs that package and omits the one it replaces, with the dependencies only that one needs. If the omitted package filled other roles, those need a package too:
+
+```nami
+from nami import namios-desktop
+from ./packages import dux
+
+system laptop {
+	desktop namios-desktop
+	shell dux
+}
+```
+
+A package's roles:
 
 ```nami
 package my-desktop {

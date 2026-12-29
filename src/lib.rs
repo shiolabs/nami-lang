@@ -107,7 +107,7 @@ const INNER_SETS: [&[&str]; 31] = [
 const FILE_SETS: [&str; 2] = ["tools", "packages"];
 /// An agents file's: what they may do, and from where they may install.
 const AGENT_SETS: [&str; 2] = ["allow", "sources"];
-const PACKAGES: [&str; 9] = ["packages", "exclude", "requires", "runtime-requires", "desktop", "login-screen", "kernel", "extends", "tools"];
+const PACKAGES: [&str; 12] = ["packages", "exclude", "requires", "runtime-requires", "desktop", "login-screen", "kernel", "compositor", "lock-screen", "notifications", "extends", "tools"];
 /// Where a package can come from besides a folder and a repository, by the name it's imported
 /// from: nami's own, nixpkgs, and the others, which YAML has in front (`flathub:org.gimp.GIMP`).
 const SOURCES: [&str; 20] = ["nami", "nixpkgs", "flathub", "aur", "cask", "formula", "appstore", "pypi", "npm", "crates", "go", "gem", "dotnet", "hackage", "luarocks", "swift", "conda", "github", "gitlab", "forgejo"];
@@ -1136,7 +1136,8 @@ pub fn named_in(text: &str, name: &str) -> String {
 
 /// Whether what's in `word` is imported: packages, and the files a project's services are.
 fn is_imported(kind: &str, word: &str) -> bool {
-    PACKAGES.contains(&word) || kind == "project" && word == "services"
+    // (`shell`: a computer's is a package, a person's has lines in it.)
+    PACKAGES.contains(&word) || kind == "project" && word == "services" || kind == "system" && word == "shell"
 }
 
 /// The address of what YAML has as `name` there.
@@ -1392,12 +1393,34 @@ system laptop {
     }
 
     #[test]
+    fn a_computer_picks_a_role() {
+        let t = "from nami import namios-desktop\nfrom ./packages import dux\n\nsystem x {\n\tdesktop namios-desktop\n\tshell dux\n\tlock-screen dux\n}\n";
+        let v = from_str(t).unwrap();
+        assert_eq!((v["shell"].as_str(), v["lock-screen"].as_str()), (Some("./packages/dux"), Some("./packages/dux")));
+        // A person's shell is their lines.
+        let mine = "user ada {\n\tshell {\n\t\tzsh \"echo\"\n\t}\n}\n";
+        assert_eq!(from_str(mine).unwrap(), yaml("shell:\n  zsh: echo\n"));
+        assert_eq!(edit::put(mine, &from_str(mine).unwrap()).unwrap(), mine);
+        // Written with its import, as `nami config` does.
+        let mut w = from_str("from nixpkgs import firefox\n\nsystem x {\n\tpackages {\n\t\tfirefox\n\t}\n}\n").unwrap();
+        w.as_mapping_mut().unwrap().insert("shell".into(), "./packages/dux".into());
+        let got = edit::put("from nixpkgs import firefox\n\nsystem x {\n\tpackages {\n\t\tfirefox\n\t}\n}\n", &w).unwrap();
+        assert!(got.contains("from ./packages import dux\n") && got.contains("shell") && got.lines().any(|l| l.split_whitespace().eq(["shell", "dux"])), "{got}");
+    }
+
+    #[test]
     fn a_desktop_of_before_is_written_as_roles() {
         let old = "from nixpkgs import sway\n\n// Ours.\npackage d {\n\tprovides desktop {\n\t\tsession      sway\n\t\tlock-command \"swaylock -f\"\n\t}\n\tpackages {\n\t\tsway // a compositor\n\t}\n}\n";
         let now = edit::desktop_roles(old).unwrap().unwrap();
         assert_eq!(now, "from nixpkgs import sway\n\n// Ours.\npackage d {\n\tprovides {\n\t\tdesktop\n\t\tcompositor {\n\t\t\tsession \"sway\"\n\t\t}\n\t\tlock-screen {\n\t\t\tcommand \"swaylock -f\"\n\t\t}\n\t}\n\tpackages {\n\t\tsway // a compositor\n\t}\n}\n");
         assert_eq!(edit::desktop_roles(&now).unwrap(), None, "once");
         assert_eq!(edit::desktop_roles("package k {\n\tprovides kernel {\n\t\tpackage-set linux_zen\n\t}\n}\n").unwrap(), None);
+        // Its comments stay with what they're about.
+        let old = "package d {\n\tprovides desktop {\n\t\t// As sway.desktop has it.\n\t\tsession sway  // sway's\n\t\tlock-command \"x http://y\"  // locks\n\t\t// The end.\n\t}\n}\n";
+        let now = edit::desktop_roles(old).unwrap().unwrap();
+        assert!(now.contains("\t\tcompositor {\n\t\t\t// As sway.desktop has it.\n\t\t\tsession \"sway\"  // sway's\n"), "{now}");
+        assert!(now.contains("\t\tlock-screen {\n\t\t\t// The end.\n\t\t\tcommand \"x http://y\"  // locks\n"), "{now}");
+        assert!(from_str(&now).is_ok());
     }
 
     #[test]

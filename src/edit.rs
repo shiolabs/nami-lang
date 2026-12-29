@@ -6,7 +6,7 @@
 use super::*;
 
 /// The words that name the package a part of the computer is.
-const PICKS: [&str; 3] = ["desktop", "login-screen", "kernel"];
+const PICKS: [&str; 7] = ["desktop", "login-screen", "kernel", "compositor", "shell", "lock-screen", "notifications"];
 
 /// Lines `from..to` (from 0) become `with`.
 struct Change {
@@ -75,7 +75,51 @@ pub fn desktop_roles(text: &str) -> Result<Option<String>, Mistake> {
         split(m);
         m.iter_mut().filter(|(k, _)| k.as_str().is_some_and(super::is_on)).filter_map(|(_, v)| v.as_mapping_mut()).for_each(split);
     }
-    if changed { put_raw(text, &v).map(Some) } else { Ok(None) }
+    if changed { put_raw(text, &v).map(|now| Some(with_comments_of(text, now))) } else { Ok(None) }
+}
+
+/// `now`, with the comments `was` had in its `provides desktop { }`: each on or above the line that
+/// says the same.
+fn with_comments_of(was: &str, now: String) -> String {
+    let mut found: Vec<(&str, Vec<String>, String)> = Vec::new();
+    let (mut inside, mut above) = (false, Vec::new());
+    for l in was.lines() {
+        let said = l.trim();
+        if !inside {
+            inside = said.starts_with("provides desktop {") || said.starts_with("desktop {");
+        } else if said.starts_with("//") {
+            above.push(said.to_string());
+        } else if said.starts_with('}') {
+            inside = false;
+            if let Some(last) = found.last_mut().filter(|_| !above.is_empty()) {
+                last.1.append(&mut above);
+            }
+        } else if let Some(key) = [("session", "session "), ("lock-command", "command ")].iter().find(|(old, _)| said.split_whitespace().next() == Some(old)).map(|k| k.1) {
+            // (After the value: a command can have // in it, as an address has.)
+            let after = said.rfind('"').map_or(0, |i| i + 1);
+            let beside = said[after..].find("//").map(|i| said[after + i..].to_string()).unwrap_or_default();
+            found.push((key, std::mem::take(&mut above), beside));
+        }
+    }
+    if found.iter().all(|f| f.1.is_empty() && f.2.is_empty()) {
+        return now;
+    }
+    let mut out = String::new();
+    let mut within = false;
+    for l in now.lines() {
+        let said = l.trim();
+        within |= said.starts_with("compositor {") || said.starts_with("lock-screen {");
+        let at = found.iter().position(|f| within && said.starts_with(f.0));
+        let Some((_, above, beside)) = at.map(|i| found.remove(i)) else {
+            out += &format!("{l}\n");
+            continue;
+        };
+        within = false;
+        let pad = &l[..l.len() - l.trim_start().len()];
+        above.iter().for_each(|c| out += &format!("{pad}{c}\n"));
+        out += &if beside.is_empty() { format!("{l}\n") } else { format!("{l}  {beside}\n") };
+    }
+    out
 }
 
 fn write(text: &str, want: &Value, raw: bool) -> Result<String, Mistake> {
@@ -709,7 +753,7 @@ impl Editor<'_> {
                 }
             }
         };
-        for word in PACKAGES.iter().filter(|w| **w != "tools") {
+        for word in PACKAGES.iter().filter(|w| **w != "tools").chain((self.kind == "system").then_some(&"shell")) {
             if let Some(v) = want.get(yaml_key(word)) {
                 add(word, v);
             }
@@ -882,7 +926,7 @@ impl Editor<'_> {
                 let (n, v) = versioned(s).unwrap_or_default();
                 vec![format!("{} {v}", name(&self.here(k, n)))]
             }
-            Value::String(s) if path.is_empty() && !kind.is_empty() && (PICKS.contains(&k) || k == "extends") => vec![name(&self.here(k, s))],
+            Value::String(s) if path.is_empty() && !kind.is_empty() && (PICKS.contains(&k) && (k != "shell" || kind == "system") || k == "extends") => vec![name(&self.here(k, s))],
             // nami's own words take plain ones: `timezone Europe/Copenhagen`.
             Value::String(s) if path.is_empty() && !kind.is_empty() && bare(s) && (k == "version" || plain(s).is_string()) => vec![s.clone()],
             Value::String(s) if matches!(path, ["packages", _]) && k == "version" && bare(s) => vec![s.clone()],
