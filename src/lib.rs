@@ -9,7 +9,7 @@
 mod all;
 pub use all::in_text as mistakes;
 mod edit;
-pub use edit::{bare, name, places, put, put_raw, quote};
+pub use edit::{bare, desktop_roles, name, places, put, put_raw, quote};
 mod on;
 pub use on::{has_on, host_is, is_on, kinds_of_computer, names_its_computer, not_there, on_at, other_computers, other_computers_of, parts, places_elsewhere, raw, raw_places, same_sets, seen_here, Facts};
 
@@ -879,9 +879,9 @@ fn file(src: &str) -> Result<File, Mistake> {
         let mut on = std::mem::take(&mut r.on);
         if let Node::Rows(rows) = &mut body {
             on::not_in(&kind, rows)?;
-            rows.iter_mut().for_each(by_name);
+            rows.iter_mut().for_each(|r| by_name(&kind, r));
         }
-        on.iter_mut().for_each(|b| b.rows.iter_mut().for_each(by_name));
+        on.iter_mut().for_each(|b| b.rows.iter_mut().for_each(|r| by_name(&kind, r)));
         if kind != "test" && !matches!(body, Node::Rows(_)) {
             return Err(mistake(line, format!("{kind} {title} needs a {{ on its line")));
         }
@@ -903,8 +903,16 @@ fn file(src: &str) -> Result<File, Mistake> {
     }
 }
 
-/// `provides desktop { ... }` is `provides { desktop { ... } }`, a level less to read.
-fn by_name(r: &mut Row) {
+/// `provides kernel { ... }` is `provides { kernel { ... } }`, a level less to read. A package's role
+/// that needs nothing said is its name alone, there and in a `provides { ... }` of several.
+fn by_name(kind: &str, r: &mut Row) {
+    if text(&r.name) == Some("provides") && kind == "package" {
+        if matches!(r.values.as_slice(), [Node::Word(_)]) {
+            r.values.push(Node::Rows(Vec::new()));
+        } else if let [Node::Rows(roles)] = r.values.as_mut_slice() {
+            roles.iter_mut().filter(|r| r.values.is_empty()).for_each(|r| r.values.push(Node::Rows(Vec::new())));
+        }
+    }
     if text(&r.name) == Some("provides") && matches!(r.values.as_slice(), [Node::Word(_), Node::Rows(_)]) {
         let block = r.values.pop();
         let name = r.values.pop();
@@ -1365,6 +1373,31 @@ system laptop {
             assert_eq!(p(from).unwrap(), yaml(&format!("packages:\n  - {at}\n")));
         }
         assert!(p("shared").is_err() && p("github.com/ada").is_err() && p("https://github.com/a/b").is_err());
+    }
+
+    #[test]
+    fn a_package_has_several_roles() {
+        let p = "package bar {\n\tprovides {\n\t\tdesktop\n\t\tshell {\n\t\t\tservice bar\n\t\t}\n\t\tnotifications\n\t}\n}\n";
+        let v = from_str(p).unwrap();
+        assert_eq!(v, yaml("provides:\n  desktop: {}\n  shell:\n    service: bar\n  notifications: {}\n"));
+        assert_eq!(edit::put(p, &v).unwrap(), p, "as it was");
+        let mut w = v.clone();
+        w["provides"].as_mapping_mut().unwrap().insert("lock-screen".into(), yaml("command: lock it"));
+        let got = edit::put(p, &w).unwrap();
+        assert_eq!(from_str(&got).unwrap(), w, "{got}");
+        assert!(got.contains("\t\tnotifications\n") && got.contains("\t\tlock-screen {\n\t\t\tcommand \"lock it\"\n\t\t}\n"), "{got}");
+        assert_eq!(from_str("package d {\n\tprovides desktop\n}\n").unwrap(), yaml("provides:\n  desktop: {}\n"));
+        // Only a role is its name alone.
+        assert!(from_str("package d {\n\tprovides {\n\t\tshell {\n\t\t\tservice\n\t\t}\n\t}\n}\n").unwrap_err().to_string().contains("has no value"));
+    }
+
+    #[test]
+    fn a_desktop_of_before_is_written_as_roles() {
+        let old = "from nixpkgs import sway\n\n// Ours.\npackage d {\n\tprovides desktop {\n\t\tsession      sway\n\t\tlock-command \"swaylock -f\"\n\t}\n\tpackages {\n\t\tsway // a compositor\n\t}\n}\n";
+        let now = edit::desktop_roles(old).unwrap().unwrap();
+        assert_eq!(now, "from nixpkgs import sway\n\n// Ours.\npackage d {\n\tprovides {\n\t\tdesktop\n\t\tcompositor {\n\t\t\tsession \"sway\"\n\t\t}\n\t\tlock-screen {\n\t\t\tcommand \"swaylock -f\"\n\t\t}\n\t}\n\tpackages {\n\t\tsway // a compositor\n\t}\n}\n");
+        assert_eq!(edit::desktop_roles(&now).unwrap(), None, "once");
+        assert_eq!(edit::desktop_roles("package k {\n\tprovides kernel {\n\t\tpackage-set linux_zen\n\t}\n}\n").unwrap(), None);
     }
 
     #[test]

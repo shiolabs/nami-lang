@@ -1,17 +1,30 @@
 from nixpkgs import {
 	hyprland
+	waybar
+	mako
 	hyprlock
 	gnome-keyring
 }
 from nami import graphical-base
 
 package hyprland-desktop {
-	provides desktop {
-		session      hyprland
-		lock-command "hyprlock"
+	provides {
+		desktop
+		compositor {
+			session hyprland
+		}
+		shell {
+			service waybar
+		}
+		lock-screen {
+			command "hyprlock"
+		}
+		notifications
 	}
 	packages {
 		hyprland
+		waybar
+		mako
 		hyprlock
 		graphical-base
 		gnome-keyring

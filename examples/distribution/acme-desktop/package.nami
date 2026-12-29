@@ -3,18 +3,48 @@ from nixpkgs import {
 	swaylock
 	foot
 	waybar
+	mako
 }
 
 package acme-desktop {
-	provides desktop {
-		session      sway
-		lock-command "swaylock"
+	provides {
+		desktop
+		compositor {
+			session sway
+			unit "sway-session.target"
+		}
+		shell {
+			service waybar
+		}
+		lock-screen {
+			command "swaylock"
+		}
+		notifications
 	}
 	packages {
 		sway
 		swaylock
 		foot
 		waybar
+		mako
+	}
+	files {
+		// sway starts no systemd target of its own, and nixpkgs' configuration runs swaybar.
+		/etc/sway/config `
+			set $mod Mod4
+			floating_modifier $mod
+			bindsym $mod+Return exec foot
+			bindsym $mod+Shift+q kill
+			bindsym $mod+Shift+e exit
+			bindsym $mod+l exec swaylock
+			exec "systemctl --user import-environment WAYLAND_DISPLAY SWAYSOCK XDG_CURRENT_DESKTOP; systemctl --user start sway-session.target"
+			`
+		/etc/systemd/user/sway-session.target `
+			[Unit]
+			BindsTo=graphical-session.target
+			Wants=graphical-session-pre.target
+			After=graphical-session-pre.target
+			`
 	}
 	authentication {
 		swaylock `

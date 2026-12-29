@@ -43,6 +43,41 @@ pub fn put_raw(text: &str, want: &Value) -> Result<String, Mistake> {
     write(text, want, true)
 }
 
+/// A package from before a desktop was four roles, `provides desktop { session ... lock-command ... }`,
+/// as it's written now: a desktop, that is its own compositor and lock screen. None when it isn't
+/// one. (Which package is its shell and its notifications, the old form didn't say.)
+pub fn desktop_roles(text: &str) -> Result<Option<String>, Mistake> {
+    let mut v = super::raw(text)?;
+    let mut changed = false;
+    let mut split = |m: &mut Mapping| {
+        let Some(Value::Mapping(roles)) = m.get_mut("provides") else { return };
+        let Some(Value::Mapping(was)) = roles.get("desktop").cloned() else { return };
+        if was.is_empty() {
+            return;
+        }
+        let mut now = Mapping::new();
+        for (k, v) in std::mem::take(roles) {
+            if k != "desktop" {
+                now.insert(k, v);
+                continue;
+            }
+            now.insert(k, Value::Mapping(Mapping::new()));
+            for (old, role, new) in [("session", "compositor", "session"), ("lock-command", "lock-screen", "command")] {
+                if let Some(said) = was.get(old) {
+                    now.insert(role.into(), Value::Mapping([(new.into(), said.clone())].into_iter().collect()));
+                }
+            }
+        }
+        *roles = now;
+        changed = true;
+    };
+    if let Value::Mapping(m) = &mut v {
+        split(m);
+        m.iter_mut().filter(|(k, _)| k.as_str().is_some_and(super::is_on)).filter_map(|(_, v)| v.as_mapping_mut()).for_each(split);
+    }
+    if changed { put_raw(text, &v).map(Some) } else { Ok(None) }
+}
+
 fn write(text: &str, want: &Value, raw: bool) -> Result<String, Mistake> {
     let f = file(text)?;
     let Value::Mapping(want) = want else { return Err(mistake(1, "a file is settings")) };
@@ -467,7 +502,9 @@ impl Editor<'_> {
                 continue;
             }
             let inner: Vec<&str> = path.iter().copied().chain([k]).collect();
-            let many = r.end > r.line;
+            // `provides kernel {` has its role on the same line: another, or one more, is written anew.
+            let short = |rows: &[Row]| kind == "package" && inner == ["provides"] && rows.iter().any(|x| x.line == r.line) && !one(want).is_some_and(|(k, _)| rows.iter().any(|x| text(&x.name) == Some(k)));
+            let many = r.end > r.line && !matches!(node, Node::Rows(rows) if short(rows));
             match (node, want) {
                 (Node::Rows(rows), Value::Sequence(want)) if many && holds_set(path, k) => self.set(&inner, rows, want, r)?,
                 (Node::Rows(rows), Value::Mapping(want)) if many && !want.is_empty() && !holds_set(path, k) => self.rows(kind, &inner, rows, want, r.line, r.end)?,
@@ -788,10 +825,36 @@ impl Editor<'_> {
     fn setting(&self, kind: &str, path: &[&str], k: &str, v: &Value, pad: &str, was: Option<&Row>) -> Result<Vec<String>, Mistake> {
         let gap = was.filter(|r| r.value_from > r.name_to).map_or(1, |r| r.value_from - r.name_to);
         let head = format!("{pad}{}", name(k));
+        if let (true, [], "provides", Value::Mapping(roles)) = (kind == "package", path, k, v) {
+            // (Several, each on its line: one that needs nothing said is its name.)
+            if roles.len() > 1 {
+                let inner = format!("{pad}{}", self.step);
+                let mut lines = vec![format!("{head} {{")];
+                for (k, v) in roles {
+                    let k = k.as_str().ok_or_else(|| mistake(1, "a role's name is text"))?;
+                    match v {
+                        Value::Mapping(m) if !m.is_empty() => {
+                            let block = self.block(m, &["-"], &inner)?;
+                            lines.push(format!("{inner}{} {}", name(k), block[0]));
+                            lines.extend(block.into_iter().skip(1));
+                        }
+                        _ => lines.push(format!("{inner}{}", name(k))),
+                    }
+                }
+                lines.push(format!("{pad}}}"));
+                return Ok(lines);
+            }
+        }
         if let (true, [], "provides", Some((what, Value::Mapping(m)))) = (kind == "package", path, k, one(v)) {
+            if m.is_empty() {
+                return Ok(vec![format!("{head} {}", name(what))]);
+            }
             let mut lines = self.block(m, &["-"], pad)?;
             lines[0] = format!("{head} {} {}", name(what), lines[0]);
             return Ok(lines);
+        }
+        if self.kind == "package" && matches!(path, ["provides"]) && v.as_mapping().is_some_and(Mapping::is_empty) {
+            return Ok(vec![head]);
         }
         let inside: Vec<&str> = path.iter().copied().chain([k]).collect();
         let lines = match v {
