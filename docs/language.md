@@ -207,7 +207,7 @@ A file contains one block, or any number of [tests](#tests).
 | `service` | A project service. |
 | `setup` | Shared configuration ([more](https://namios.dev/docs/nami/config-repos)). |
 | `agents` | Permissions for AI agents ([more](https://namios.dev/docs/nami/agents)). |
-| `plugin`, `theme` | A plugin or theme for the namiOS desktop. |
+| `component`, `theme` | A component or theme for the namiOS desktop. |
 
 ## Keywords
 

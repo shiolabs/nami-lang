@@ -18,7 +18,7 @@ source    = "nixpkgs" | "nami" | "flathub" | "aur" | "cask" | "formula" | "appst
 
 block     = kind [ name ] body ;          (* only system and agents can go without a name *)
 kind      = "system" | "user" | "package" | "setup" | "project"
-          | "service" | "plugin" | "theme" | "agents" ;
+          | "service" | "component" | "theme" | "agents" ;
 test      = "test" text ( text | body ) ;
 
 body      = "{" { ( line | on ) newline } "}" ;

@@ -46,9 +46,15 @@ fn scalar_text(v: &Value) -> Option<String> {
 }
 
 /// The blocks a file has one of (of `test`, any number): a computer, a person on it, a package, a
-/// `setup` that several of those list, a project and a service of one, a plugin or a theme of
+/// `setup` that several of those list, a project and a service of one, a component or a theme of
 /// namiOS's desktop, and what agents may do.
-const KINDS: [&str; 10] = ["system", "user", "package", "setup", "project", "service", "plugin", "theme", "agents", "test"];
+const KINDS: [&str; 10] = ["system", "user", "package", "setup", "project", "service", "component", "theme", "agents", "test"];
+
+/// The block a word starts. (`plugin` was the word for `component` before nami 0.52.)
+fn kind_of(word: &str) -> Option<&'static str> {
+    let word = if word == "plugin" { "component" } else { word };
+    KINDS.into_iter().find(|k| *k == word)
+}
 /// Words whose block is a set of names.
 const SETS: [&str; 7] = ["packages", "exclude", "services", "requires", "runtime-requires", "setuid", "libraries"];
 /// nami's own lists whose order counts, in `[ ]`: text, which may come twice (`--features a --features b`).
@@ -71,7 +77,7 @@ const LISTS: [&[&str]; 15] = [
 ];
 /// And further in, by where they are (`*`: whichever name): every list of nami's own. A list in
 /// another program's settings is in `[ ]`.
-const INNER_SETS: [&[&str]; 31] = [
+const INNER_SETS: [&[&str]; 32] = [
     &["packages", "*", "with"],
     &["services", "*", "packages"],
     &["services", "*", "after"],
@@ -99,6 +105,7 @@ const INNER_SETS: [&[&str]; 31] = [
     &["bundle", "sandbox", "files"],
     &["bundle", "sandbox", "devices"],
     &["namios", "startup"],
+    &["namios", "components"],
     &["namios", "plugins"],
     &["namios", "notifications", "off"],
     &["namios", "backups", "leave-out"],
@@ -257,7 +264,7 @@ pub fn kind(text: &str) -> Option<&'static str> {
     if !is(text) {
         return None;
     }
-    file(text).ok()?.sections.first().and_then(|s| KINDS.into_iter().find(|k| *k == s.kind))
+    file(text).ok()?.sections.first().and_then(|s| kind_of(&s.kind))
 }
 
 /// The words further in with another name in YAML: a service's `environment` (env), in each of
@@ -295,7 +302,7 @@ pub fn is(text: &str) -> bool {
     match (words.next(), words.next()) {
         (Some("from"), Some(_)) => words.next() == Some("import"),
         (Some(k), Some("{")) => NAMELESS.contains(&k),
-        (Some(k), Some(title)) => KINDS.contains(&k) && !title.starts_with(':') && first.ends_with(['{', '}', '"', '`']),
+        (Some(k), Some(title)) => kind_of(k).is_some() && !title.starts_with(':') && first.ends_with(['{', '}', '"', '`']),
         _ => false,
     }
 }
@@ -854,7 +861,7 @@ fn file(src: &str) -> Result<File, Mistake> {
                 }
                 continue;
             }
-            Token::Word(w) if KINDS.contains(&w.as_str()) => w,
+            Token::Word(w) if kind_of(&w).is_some() => w,
             Token::Word(w) => return Err(hinted(line, format!("{w}: a file has a block named {}", KINDS.join(", ")), "It starts as `package hello {`.")),
             _ => return Err(mistake(line, format!("a file has a block named {}", KINDS.join(", ")))),
         };
@@ -976,7 +983,7 @@ fn mapping_of(kind: &str, title: &str, rows: &[Row]) -> Result<Mapping, Mistake>
 fn titled(kind: &str, has: impl Fn(&str) -> bool) -> Option<&'static str> {
     match kind {
         "system" => Some("hostname"),
-        "plugin" | "theme" => Some("name"),
+        "component" | "plugin" | "theme" => Some("name"),
         "package" if ["source", "install", "build", "patches", "version", "requires"].iter().any(|k| has(k)) => Some("name"),
         _ => None,
     }
@@ -1532,7 +1539,7 @@ system laptop {
 
     /// The other files nami has, each a block of its own.
     #[test]
-    fn projects_services_plugins_agents_and_setups() {
+    fn projects_services_components_agents_and_setups() {
         let same = |text: &str, y: &str| {
             assert!(is(text), "{text}");
             let v = from_str(text).unwrap_or_else(|m| panic!("{m}\n{text}"));
@@ -1544,7 +1551,9 @@ system laptop {
         };
         same("from nixpkgs import {\n\trustc\n\tcargo\n}\n\nproject shop {\n\tpackages {\n\t\trustc\n\t\tcargo\n\t}\n\tenvironment {\n\t\tPORT \"8080\"\n\t}\n\ttasks {\n\t\tbuild \"cargo build\"\n\t\tci {\n\t\t\trun     \"cargo test\"\n\t\t\tdepends {\n\t\t\t\tbuild\n\t\t\t}\n\t\t}\n\t}\n\tservices {\n\t\tpostgres\n\t\t./services/queue.nami {\n\t\t\tport 5433\n\t\t}\n\t}\n}\n", "packages:\n  - rustc\n  - cargo\nenv:\n  PORT: \"8080\"\ntasks:\n  build: cargo build\n  ci:\n    run: cargo test\n    depends:\n      - build\nservices:\n  - postgres\n  - ./services/queue.nami:\n      port: 5433\n");
         same("from nixpkgs import postgresql\n\nservice postgres {\n\tabout    \"PostgreSQL, the database\"\n\tpackages {\n\t\tpostgresql\n\t}\n\tport     5432\n\trun      `postgres -D {state}/data`\n\tas-root  false\n\texports {\n\t\tPGPORT \"{port}\"\n\t}\n}\n", "about: PostgreSQL, the database\npackages:\n  - postgresql\nport: 5432\nrun: postgres -D {state}/data\nas-root: false\nexports:\n  PGPORT: \"{port}\"\n");
-        same("plugin \"Free space\" {\n\tabout \"What's left\"\n\tbar {\n\t\trun   \"df -h /\"\n\t\tevery 60\n\t}\n}\n", "name: Free space\nabout: What's left\nbar:\n  run: df -h /\n  every: 60\n");
+        for word in ["component", "plugin"] {
+            same(&format!("{word} \"Free space\" {{\n\tabout \"What's left\"\n\tbar {{\n\t\ticon   \"disk\"\n\t\tevery 60\n\t}}\n}}\n"), "name: Free space\nabout: What's left\nbar:\n  icon: disk\n  every: 60\n");
+        }
         same("agents {\n\tallow {\n\t\tinstall\n\t\tremove\n\t}\n\tsources {\n\t\tnixpkgs\n\t}\n\tmax-download \"4 GB\"\n\ttry-first    true\n}\n", "allow:\n  - install\n  - remove\nsources:\n  - nixpkgs\nmax-download: 4 GB\ntry-first: true\n");
         same("from nixpkgs import jq\n\nsetup work {\n\ttimezone UTC\n\tpackages {\n\t\tjq\n\t}\n}\n", "timezone: UTC\npackages:\n  - jq\n");
         same("from nixpkgs import {\n\tglib\n\tgtk4\n}\n\npackage app {\n\tversion 1.0\n\trequires {\n\t\tglib\n\t}\n\truntime-requires {\n\t\tgtk4\n\t}\n}\n", "name: app\nversion: \"1.0\"\ndeps:\n  - glib\nruntime-deps:\n  - gtk4\n");
