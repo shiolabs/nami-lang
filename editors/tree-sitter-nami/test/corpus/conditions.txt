@@ -1,0 +1,55 @@
+===
+On conditional blocks
+===
+
+user ada {
+	on macos {
+		packages {
+			rectangle
+		}
+	}
+	on linux arm {
+		packages {
+			wl-clipboard
+		}
+	}
+	on host laptop {
+		environment {
+			SCALE "2"
+		}
+	}
+}
+
+---
+
+(source_file
+  (block
+    kind: (block_kind)
+    name: (word)
+    body: (body
+      (on_block
+        condition: (on_condition)
+        body: (body
+          (block_statement
+            name: (word)
+            body: (body
+              (bare_statement
+                name: (word))))))
+      (on_block
+        condition: (on_condition)
+        body: (body
+          (block_statement
+            name: (word)
+            body: (body
+              (bare_statement
+                name: (word))))))
+      (on_block
+        condition: (on_condition
+          host: (word))
+        body: (body
+          (block_statement
+            name: (word)
+            body: (body
+              (property_statement
+                name: (word)
+                value: (string)))))))))

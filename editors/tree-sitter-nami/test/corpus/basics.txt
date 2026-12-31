@@ -1,0 +1,125 @@
+===
+System block with packages and exclude
+===
+
+system laptop {
+	timezone Europe/Copenhagen
+	packages {
+		firefox
+		python3 3.12
+	}
+	exclude {
+		printing
+	}
+}
+
+---
+
+(source_file
+  (block
+    kind: (block_kind)
+    name: (word)
+    body: (body
+      (property_statement
+        name: (word)
+        value: (word))
+      (block_statement
+        name: (word)
+        body: (body
+          (bare_statement
+            name: (word))
+          (property_statement
+            name: (word)
+            value: (number))))
+      (block_statement
+        name: (word)
+        body: (body
+          (bare_statement
+            name: (word)))))))
+
+===
+Keyword names as blocks, properties, and values
+===
+
+project shop {
+	tasks {
+		dev "npm run dev"
+		test "npm test"
+	}
+	packages {
+		docker {
+			exclude setup
+		}
+		git {
+			~/.gitconfig {
+				user {
+					name "Ada"
+				}
+			}
+		}
+	}
+	root /
+}
+
+---
+
+(source_file
+  (block
+    kind: (block_kind)
+    name: (word)
+    body: (body
+      (block_statement
+        name: (word)
+        body: (body
+          (property_statement
+            name: (word)
+            value: (string))
+          (property_statement
+            name: (word)
+            value: (string))))
+      (block_statement
+        name: (word)
+        body: (body
+          (block_statement
+            name: (word)
+            body: (body
+              (property_statement
+                name: (word)
+                value: (word))))
+          (block_statement
+            name: (word)
+            body: (body
+              (block_statement
+                name: (word)
+                body: (body
+                  (block_statement
+                    name: (word)
+                    body: (body
+                      (property_statement
+                        name: (word)
+                        value: (string))))))))))
+      (property_statement
+        name: (word)
+        value: (word)))))
+
+===
+Nameless system and agents blocks
+===
+
+agents {
+	allow {
+		read
+	}
+}
+
+---
+
+(source_file
+  (block
+    kind: (block_kind)
+    body: (body
+      (block_statement
+        name: (word)
+        body: (body
+          (bare_statement
+            name: (word)))))))

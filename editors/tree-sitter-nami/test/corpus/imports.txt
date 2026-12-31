@@ -1,0 +1,40 @@
+===
+Single and grouped imports with aliases
+===
+
+from nixpkgs import ripgrep
+from flathub import org.gimp.GIMP as gimp
+from ./desktops import hyprland-desktop
+from github.com/shiolabs/nami-packages import {
+	miniflux
+	atuin as at
+}
+
+---
+
+(source_file
+  (import_statement
+    source: (import_source
+      (word))
+    (import_item
+      name: (word)))
+  (import_statement
+    source: (import_source
+      (word))
+    (import_item
+      name: (word)
+      alias: (word)))
+  (import_statement
+    source: (import_source
+      (word))
+    (import_item
+      name: (word)))
+  (import_statement
+    source: (import_source
+      (word))
+    (import_list
+      (import_item
+        name: (word))
+      (import_item
+        name: (word)
+        alias: (word)))))

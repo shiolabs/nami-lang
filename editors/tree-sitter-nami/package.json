@@ -1,0 +1,20 @@
+{
+  "name": "tree-sitter-nami",
+  "version": "0.1.0",
+  "description": "Tree-sitter grammar for the nami language",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/shiolabs/nami-lang"
+  },
+  "scripts": {
+    "generate": "tree-sitter generate",
+    "test": "tree-sitter test"
+  },
+  "keywords": [
+    "incremental",
+    "parsing",
+    "tree-sitter",
+    "nami"
+  ]
+}

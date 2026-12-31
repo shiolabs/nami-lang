@@ -1,0 +1,12 @@
+id = "nami"
+name = "nami"
+description = "Syntax highlighting, brackets, indentation, and outline support for nami (.nami) files"
+version = "0.1.0"
+schema_version = 1
+authors = ["Shio Labs"]
+repository = "https://github.com/shiolabs/nami-lang"
+
+[grammars.nami]
+repository = "https://github.com/shiolabs/nami-lang"
+rev = "main"
+path = "editors/tree-sitter-nami"
