@@ -1,0 +1,98 @@
+===
+Strings, escapes, placeholders, and tagged values
+===
+
+service postgres {
+	init "initdb -D {state}/data\n"
+	run "postgres -p {port} -k {sockets}"
+	note "escaped {{port}} and $HOME and ${VAR}"
+	secret-val secret "sealed"
+	gv gvariant "('a', 1)"
+	enabled true
+	disabled false
+	empty none
+	config `
+		set number
+		port {port}
+		`
+}
+
+---
+
+(source_file
+  (block
+    kind: (block_kind)
+    name: (word)
+    body: (body
+      (property_statement
+        name: (word)
+        value: (string
+          (placeholder)
+          (escape_sequence)))
+      (property_statement
+        name: (word)
+        value: (string
+          (placeholder)
+          (placeholder)))
+      (property_statement
+        name: (word)
+        value: (string
+          (escaped_placeholder)))
+      (property_statement
+        name: (word)
+        value: (tagged_string
+          value: (string)))
+      (property_statement
+        name: (word)
+        value: (tagged_string
+          value: (string)))
+      (property_statement
+        name: (word)
+        value: (boolean))
+      (property_statement
+        name: (word)
+        value: (boolean))
+      (property_statement
+        name: (word)
+        value: (null))
+      (property_statement
+        name: (word)
+        value: (multiline_raw_string
+          (placeholder))))))
+
+===
+Multiline raw string edge cases: blank lines, unindented lines, inline backticks, shell vars, empty
+===
+
+package edge {
+	files {
+		/etc/empty `
+		`
+		/etc/script `
+unindented line
+
+		echo `hello` ${HOME} {state} {{port}}
+{port}
+		`
+	}
+}
+
+---
+
+(source_file
+  (block
+    kind: (block_kind)
+    name: (word)
+    body: (body
+      (block_statement
+        name: (word)
+        body: (body
+          (property_statement
+            name: (word)
+            value: (multiline_raw_string))
+          (property_statement
+            name: (word)
+            value: (multiline_raw_string
+              (placeholder)
+              (escaped_placeholder)
+              (placeholder))))))))

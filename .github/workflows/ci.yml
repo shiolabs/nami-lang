@@ -11,3 +11,25 @@ jobs:
       - run: cargo test --locked
       - name: Every example is right
         run: cargo run --locked -q -- check $(git ls-files '*.nami')
+
+  tree-sitter:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: npm install -g tree-sitter-cli@0.27.1
+      - name: Grammar compiles cleanly
+        run: |
+          cc -std=c11 -Wall -Wextra -Werror -Ieditors/tree-sitter-nami/src -c editors/tree-sitter-nami/src/scanner.c -o /tmp/scanner.o
+          cc -std=c11 -Wall -Wextra -Ieditors/tree-sitter-nami/src -c editors/tree-sitter-nami/src/parser.c -o /tmp/parser.o
+      - name: Corpus tests
+        working-directory: editors/tree-sitter-nami
+        run: tree-sitter test
+      - name: Every example parses
+        working-directory: editors/tree-sitter-nami
+        run: tree-sitter parse --quiet $(git ls-files '../../*.nami')
+      - name: Zed queries are valid
+        working-directory: editors/tree-sitter-nami
+        run: |
+          for q in highlights brackets indents outline; do
+            tree-sitter query "../zed/languages/nami/${q}.scm" ../../examples/user.nami >/dev/null
+          done

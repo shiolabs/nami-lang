@@ -1,0 +1,26 @@
+===
+Top-level and block tests
+===
+
+test `rg --version` "^ripgrep"
+
+test "the network is up" {
+	command `systemctl is-active NetworkManager`
+	expect "^active"
+}
+
+---
+
+(source_file
+  (test_statement
+    name: (raw_string)
+    expect: (string))
+  (test_statement
+    name: (string)
+    body: (body
+      (property_statement
+        name: (word)
+        value: (raw_string))
+      (property_statement
+        name: (word)
+        value: (string)))))

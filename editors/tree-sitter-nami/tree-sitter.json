@@ -1,0 +1,27 @@
+{
+  "grammars": [
+    {
+      "name": "nami",
+      "camelcase": "Nami",
+      "scope": "source.nami",
+      "file-types": ["nami"],
+      "highlights": ["queries/highlights.scm"]
+    }
+  ],
+  "metadata": {
+    "version": "0.1.0",
+    "license": "MIT",
+    "description": "Tree-sitter grammar for the nami language",
+    "authors": [
+      {
+        "name": "Shio Labs"
+      }
+    ],
+    "links": {
+      "repository": "https://github.com/shiolabs/nami-lang"
+    }
+  },
+  "bindings": {
+    "c": true
+  }
+}
