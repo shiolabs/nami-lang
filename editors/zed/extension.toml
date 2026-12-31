@@ -8,5 +8,5 @@ repository = "https://github.com/shiolabs/nami-lang"
 
 [grammars.nami]
 repository = "https://github.com/shiolabs/nami-lang"
-rev = "main"
+rev = "f211198bb2cbb30ffde8f490aba8a183226852e4"
 path = "editors/tree-sitter-nami"
