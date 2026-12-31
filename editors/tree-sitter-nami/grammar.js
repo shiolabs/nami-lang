@@ -24,6 +24,8 @@ module.exports = grammar({
   conflicts: $ => [
     [$.test_statement, $._keyword_name],
     [$.on_block, $._keyword_name],
+    // name value value: a block's arguments when a { follows.
+    [$.block_statement, $._property_value],
   ],
 
   rules: {
@@ -95,6 +97,7 @@ module.exports = grammar({
       'project',
       'service',
       'component',
+      'design',
       'plugin',
       'theme',
       'agents',
@@ -145,19 +148,22 @@ module.exports = grammar({
       $.bare_statement,
     ),
 
-    // name [arg] { ... }
-    block_statement: $ => prec(2, seq(
+    // name [arg [arg]] { ... }: rates fetch.json "https://..." { ... }
+    block_statement: $ => seq(
       field('name', $._name),
-      optional(field('argument', $._simple_value)),
+      optional(seq(
+        field('argument', $._simple_value),
+        optional(field('argument', $._simple_value)),
+      )),
       field('body', $.body),
-    )),
+    ),
 
     // name value [value]
-    property_statement: $ => prec(1, seq(
+    property_statement: $ => seq(
       field('name', $._name),
       field('value', $._property_value),
       optional(field('extra_value', $._property_value)),
-    )),
+    ),
 
     // name (set member)
     bare_statement: $ => field('name', $._name),
@@ -223,6 +229,7 @@ module.exports = grammar({
       'project',
       'service',
       'component',
+      'design',
       'plugin',
       'theme',
       'agents',

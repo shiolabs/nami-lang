@@ -69,7 +69,7 @@
     "named": true,
     "fields": {
       "argument": {
-        "multiple": false,
+        "multiple": true,
         "required": false,
         "types": [
           {
@@ -706,6 +706,10 @@
   },
   {
     "type": "component",
+    "named": false
+  },
+  {
+    "type": "design",
     "named": false
   },
   {

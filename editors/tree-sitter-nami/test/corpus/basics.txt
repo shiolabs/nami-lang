@@ -123,3 +123,53 @@ agents {
         body: (body
           (bare_statement
             name: (word)))))))
+
+==================
+A design, and a block with two arguments
+==================
+design "Minimal" {
+	corners 0.5
+}
+
+component "Rates" {
+	data {
+		reply fetch.json "https://api.example.com/v1/rate" {
+			design word
+		}
+	}
+	view {
+		row "Rate" reply.rate
+	}
+}
+---
+
+(source_file
+  (block
+    (block_kind)
+    (string)
+    (body
+      (property_statement
+        (word)
+        (number))))
+  (block
+    (block_kind)
+    (string)
+    (body
+      (block_statement
+        (word)
+        (body
+          (block_statement
+            (word)
+            (word)
+            (string)
+            (body
+              (property_statement
+                (word)
+                (word))))))
+      (block_statement
+        (word)
+        (body
+          (property_statement
+            (word)
+            (string)
+            (word)))))))
