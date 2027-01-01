@@ -15,6 +15,13 @@
 (block
   name: (_) @type)
 
+; A component's parts
+(part
+  "part" @keyword
+  name: (_) @type)
+(part
+  argument: (_) @variable.parameter)
+
 ; Conditions
 (on_block
   "on" @keyword)

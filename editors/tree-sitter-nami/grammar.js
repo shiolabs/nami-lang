@@ -41,6 +41,7 @@ module.exports = grammar({
     _top_level_item: $ => choice(
       $.import_statement,
       $.block,
+      $.part,
       $.test_statement,
     ),
 
@@ -86,6 +87,14 @@ module.exports = grammar({
     block: $ => seq(
       field('kind', $.block_kind),
       optional(field('name', $._name)),
+      field('body', $.body),
+    ),
+
+    // part meter name percent { ... }: a component's own element, and what it's given.
+    part: $ => seq(
+      'part',
+      field('name', $._name),
+      repeat(field('argument', $._name)),
       field('body', $.body),
     ),
 
@@ -148,21 +157,18 @@ module.exports = grammar({
       $.bare_statement,
     ),
 
-    // name [arg [arg]] { ... }: rates fetch.json "https://..." { ... }
+    // name [arg...] { ... }: rates fetch.json "https://..." { ... }
     block_statement: $ => seq(
       field('name', $._name),
-      optional(seq(
-        field('argument', $._simple_value),
-        optional(field('argument', $._simple_value)),
-      )),
+      repeat(field('argument', $._simple_value)),
       field('body', $.body),
     ),
 
-    // name value [value]
+    // name value...: two in most files, and a component's calls have any number.
     property_statement: $ => seq(
       field('name', $._name),
       field('value', $._property_value),
-      optional(field('extra_value', $._property_value)),
+      repeat(field('extra_value', $._property_value)),
     ),
 
     // name (set member)
@@ -230,6 +236,7 @@ module.exports = grammar({
       'service',
       'component',
       'design',
+      'part',
       'plugin',
       'theme',
       'agents',

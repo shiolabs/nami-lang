@@ -86,7 +86,7 @@ user ada {
 | `github`, `gitlab`, `forgejo` | Prebuilt programs from a repository's releases ([more](https://namios.dev/docs/nami/releases)): `from github import sharkdp/bat`. The name is the repository's. |
 | `nami` | nami's own packages, such as `namios` and `printing`. |
 | `./packages` | A local folder. |
-| `github.com/ada/nami-packages` | The nami packages in a GitHub repository. |
+| `github.com/ada/nami-packages` | The nami packages in a GitHub repository, or those its `flake.nix` has. |
 
 ## Versions
 
@@ -237,7 +237,7 @@ A file contains one block, or any number of [tests](#tests).
 |---|---|
 | `aliases` | Shell aliases. |
 | `shell` | Lines appended to the shell's start-up file. |
-| `namios` | namiOS desktop settings: `dock`, `bar`, `launcher` and others. |
+| `namios` | namiOS desktop settings: `dock`, `bar`, `controls` and others. `controls` lists Control Center's tiles in order, each with an optional size: `sound medium` ([more](https://namios.dev/docs/namios/desktop)). |
 
 ### Package entries
 

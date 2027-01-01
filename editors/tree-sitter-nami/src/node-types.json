@@ -403,11 +403,55 @@
     }
   },
   {
+    "type": "part",
+    "named": true,
+    "fields": {
+      "argument": {
+        "multiple": true,
+        "required": false,
+        "types": [
+          {
+            "type": "string",
+            "named": true
+          },
+          {
+            "type": "word",
+            "named": true
+          }
+        ]
+      },
+      "body": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "body",
+            "named": true
+          }
+        ]
+      },
+      "name": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "string",
+            "named": true
+          },
+          {
+            "type": "word",
+            "named": true
+          }
+        ]
+      }
+    }
+  },
+  {
     "type": "property_statement",
     "named": true,
     "fields": {
       "extra_value": {
-        "multiple": false,
+        "multiple": true,
         "required": false,
         "types": [
           {
@@ -540,6 +584,10 @@
         },
         {
           "type": "import_statement",
+          "named": true
+        },
+        {
+          "type": "part",
           "named": true
         },
         {
@@ -762,6 +810,10 @@
   },
   {
     "type": "package",
+    "named": false
+  },
+  {
+    "type": "part",
     "named": false
   },
   {

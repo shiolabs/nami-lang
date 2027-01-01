@@ -58,7 +58,7 @@ fn kind_of(word: &str) -> Option<&'static str> {
 /// Words whose block is a set of names.
 const SETS: [&str; 7] = ["packages", "exclude", "services", "requires", "runtime-requires", "setuid", "libraries"];
 /// nami's own lists whose order counts, in `[ ]`: text, which may come twice (`--features a --features b`).
-const LISTS: [&[&str]; 15] = [
+const LISTS: [&[&str]; 17] = [
     &["patches"],
     &["name-lookup"],
     &["configure-flags"],
@@ -73,11 +73,13 @@ const LISTS: [&[&str]; 15] = [
     &["namios", "keyboard", "layouts"],
     &["namios", "controls", "order"],
     &["namios", "widgets", "cities"],
-    &["namios", "bar", "order"],
+    &["namios", "bar", "left"],
+    &["namios", "bar", "center"],
+    &["namios", "bar", "right"],
 ];
 /// And further in, by where they are (`*`: whichever name): every list of nami's own. A list in
 /// another program's settings is in `[ ]`.
-const INNER_SETS: [&[&str]; 32] = [
+const INNER_SETS: [&[&str]; 33] = [
     &["packages", "*", "with"],
     &["services", "*", "packages"],
     &["services", "*", "after"],
@@ -109,6 +111,9 @@ const INNER_SETS: [&[&str]; 32] = [
     &["namios", "plugins"],
     &["namios", "notifications", "off"],
     &["namios", "backups", "leave-out"],
+    // Control Center's tiles, in the order they stand.
+    &["namios", "controls"],
+    // (What was in it until 0.55, beside `order`: `was_controls`.)
     &["namios", "controls", "off"],
 ];
 const FILE_SETS: [&str; 2] = ["tools", "packages"];
@@ -134,6 +139,27 @@ fn is_repo(source: &str, name: &str) -> bool {
             "gitlab" => parts.len() >= 2,
             _ => parts.len() == 3 && parts[0].contains('.'),
         }
+}
+
+/// `github:o/r#x` as a file's import has it, `from github.com/o/r import x`: the package's place
+/// in its repository. None for one at a branch or in a folder, which a file has by its address.
+pub fn imported(entry: &str) -> Option<String> {
+    let (repo, name) = entry.strip_prefix("github:")?.split_once('#')?;
+    let fine = is_repo("github", repo) && is_repo("github", &format!("x/{name}")) && !name.ends_with(".nami");
+    fine.then(|| format!("github:{repo}/packages/{name}"))
+}
+
+/// What `from github.com/o/r import x` is when the repository has no package folder of that
+/// name: what its project.nami provides, or its flake has.
+pub fn of_import(address: &str) -> Option<String> {
+    let (repo, name) = address.strip_prefix("github:")?.split_once("/packages/")?;
+    Some(format!("github:{repo}#{name}")).filter(|e| imported(e).as_deref() == Some(address))
+}
+
+/// x of `github:o/r#x` and of `github:o/r/packages/x`.
+pub fn name_in_repo(entry: &str) -> Option<&str> {
+    let rest = entry.strip_prefix("github:")?;
+    rest.split_once('#').or_else(|| rest.rsplit_once("/packages/").filter(|(_, n)| !n.contains('/'))).map(|(_, n)| n)
 }
 
 /// The name an import has in the file without `as`: a repository's own, `sharkdp/bat` being
@@ -556,7 +582,7 @@ impl Reader {
 /// How a package at `address` is imported: from where, its name there, and the name to give it
 /// here. None for one that needs no import, or can't be.
 pub fn import_of(address: &str) -> Option<(String, String, String)> {
-    let (from, name) = if let Some((source, name)) = address.split_once(':').filter(|(s, n)| SOURCES.contains(s) && (*s != "github" || is_repo(s, n.split('@').next().unwrap_or(n)))) {
+    let (from, name) = if let Some((source, name)) = address.split_once(':').filter(|(s, n)| SOURCES.contains(s) && (*s != "github" || !n.contains('#') && is_repo(s, n.split('@').next().unwrap_or(n)))) {
         (source.to_string(), name)
     } else if let Some(rest) = address.strip_prefix("github:") {
         let (repo, name) = rest.split_once("/packages/").filter(|(repo, n)| repo.split('/').count() == 2 && !n.contains(['/', '@', '#']))?;
@@ -805,13 +831,18 @@ fn under(path: &[&str], k: &str, n: &Node, line: usize) -> Result<Value, Mistake
         _ => {
             let inner: Vec<&str> = path.iter().copied().chain([k]).collect();
             match n {
-                _ if holds_set(path, k) => set(&inner, n, line),
+                _ if holds_set(path, k) && !was_controls(path, k, n) => set(&inner, n, line),
                 _ if holds_list(path, k) => ordered(k, n, line),
                 Node::Rows(rows) => settings(rows, &|k, n, l| under(&inner, k, n, l)),
                 _ => data(n),
             }
         }
     }
+}
+
+/// Whether `n` is `controls` as it was until 0.55: `order [...]` and `off { ... }`.
+fn was_controls(path: &[&str], k: &str, n: &Node) -> bool {
+    path == ["namios"] && k == "controls" && matches!(n, Node::Rows(rows) if rows.iter().any(|r| matches!((text(&r.name), r.values.as_slice()), (Some("order"), [Node::List(_)]) | (Some("off"), [Node::Rows(_)]))))
 }
 
 /// A block of the file: `system laptop { ... }`, or a test and what it says.
@@ -1813,6 +1844,38 @@ system laptop {
         for l in ["system laptop {\n", "// hi\n\nuser ada { }\n", "from ./x import y\n", "test `a` \"b\"\n"] {
             assert!(is(l), "{l:?}");
         }
+    }
+
+    /// Control Center's tiles, in their order, some with a size; and the form before it.
+    #[test]
+    fn control_centers_tiles() {
+        let file = |body: &str| format!("user ada {{\n\tnamios {{\n\t\tcontrols {{\n{body}\t\t}}\n\t}}\n}}\n");
+        let text = file("\t\t\twifi\n\t\t\tsound medium\n\t\t\tdesk-lamp\n\t\t\tdark\n");
+        let v = yaml("namios:\n  controls: [wifi, sound: medium, desk-lamp, dark]\n");
+        assert_eq!(from_str(&text).unwrap(), v);
+        assert_eq!(put("user ada {\n}\n", &v).unwrap(), text);
+        // One moved, one sized and one gone.
+        let next = yaml("namios:\n  controls: [dark, wifi, sound: medium, desk-lamp: large]\n");
+        assert_eq!(put(&text, &next).unwrap(), file("\t\t\tdark\n\t\t\twifi\n\t\t\tsound medium\n\t\t\tdesk-lamp large\n"));
+        assert_eq!(put(&text, &yaml("namios:\n  controls: [wifi, dark]\n")).unwrap(), file("\t\t\twifi\n\t\t\tdark\n"));
+        assert_eq!(wrong(&file("\t\t\twifi\n\t\t\twifi\n")), (5, "wifi is in controls twice".into()));
+        // A comment goes with its tile.
+        let said = file("\t\t\twifi  // first\n\t\t\t// The desk's.\n\t\t\tdesk-lamp\n");
+        assert_eq!(put(&said, &yaml("namios:\n  controls: [desk-lamp, wifi: medium]\n")).unwrap(), file("\t\t\t// The desk's.\n\t\t\tdesk-lamp\n\t\t\twifi medium  // first\n"));
+        let was = file("\t\t\torder [timer vpn]\n\t\t\toff {\n\t\t\t\tvpn\n\t\t\t}\n");
+        let old = yaml("namios:\n  controls: { order: [timer, vpn], off: [vpn] }\n");
+        assert_eq!(from_str(&was).unwrap(), old);
+        assert_eq!(put(&was, &old).unwrap(), was);
+        assert_eq!(put(&was, &v).unwrap(), text);
+    }
+
+    /// A repository's package by its name alone is in its packages folder, or its project's or flake's.
+    #[test]
+    fn a_repositorys_package_by_its_name() {
+        assert_eq!(imported("github:ada/tools#rg").as_deref(), Some("github:ada/tools/packages/rg"));
+        assert_eq!(of_import("github:ada/tools/packages/rg").as_deref(), Some("github:ada/tools#rg"));
+        assert_eq!((imported("github:ada/tools@v2#rg"), imported("github:ada/tools#desk.nami")), (None, None));
+        assert_eq!((name_in_repo("github:ada/tools#rg"), name_in_repo("github:ada/tools/packages/rg"), name_in_repo("github:ada/tools")), (Some("rg"), Some("rg"), None));
     }
 
     /// What nami says of its own packages, the same for every test: it's said once.

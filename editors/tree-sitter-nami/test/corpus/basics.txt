@@ -173,3 +173,111 @@ component "Rates" {
             (word)
             (string)
             (word)))))))
+
+================================================================================
+Control Center's tiles, and a component's own
+================================================================================
+user ada {
+	namios {
+		controls {
+			wifi
+			sound medium
+			desk-lamp
+		}
+	}
+}
+part glass name {
+	text name
+}
+component "Water" {
+	places {
+		control-center-tile
+	}
+	data {
+		more math.add glasses 1
+	}
+	control-center-tile {
+		size medium
+		icon "droplet"
+		progress "Water" glasses {
+			max 8
+		}
+		button "Add a Glass" {
+			click {
+				set glasses more
+			}
+		}
+	}
+}
+---
+
+(source_file
+  (block
+    (block_kind)
+    (word)
+    (body
+      (block_statement
+        (word)
+        (body
+          (block_statement
+            (word)
+            (body
+              (bare_statement
+                (word))
+              (property_statement
+                (word)
+                (word))
+              (bare_statement
+                (word))))))))
+  (part
+    (word)
+    (word)
+    (body
+      (property_statement
+        (word)
+        (word))))
+  (block
+    (block_kind)
+    (string)
+    (body
+      (block_statement
+        (word)
+        (body
+          (bare_statement
+            (word))))
+      (block_statement
+        (word)
+        (body
+          (property_statement
+            (word)
+            (word)
+            (word)
+            (number))))
+      (block_statement
+        (word)
+        (body
+          (property_statement
+            (word)
+            (word))
+          (property_statement
+            (word)
+            (string))
+          (block_statement
+            (word)
+            (string)
+            (word)
+            (body
+              (property_statement
+                (word)
+                (number))))
+          (block_statement
+            (word)
+            (string)
+            (body
+              (block_statement
+                (word)
+                (body
+                  (property_statement
+                    (word)
+                    (word)
+                    (word)))))))))))
