@@ -319,6 +319,10 @@
         },
         {
           "type": "STRING",
+          "value": "style"
+        },
+        {
+          "type": "STRING",
           "value": "design"
         },
         {
@@ -859,6 +863,10 @@
         {
           "type": "STRING",
           "value": "component"
+        },
+        {
+          "type": "STRING",
+          "value": "style"
         },
         {
           "type": "STRING",

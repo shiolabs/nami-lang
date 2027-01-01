@@ -125,9 +125,9 @@ agents {
             name: (word)))))))
 
 ==================
-A design, and a block with two arguments
+A style, and a block with two arguments
 ==================
-design "Minimal" {
+style "Minimal" {
 	corners 0.5
 }
 
@@ -281,3 +281,43 @@ component "Water" {
                     (word)
                     (word)
                     (word)))))))))))
+
+==================
+A style chosen, and a bar's own style
+==================
+user ada {
+	namios {
+		agent codex
+		appearance {
+			style "Riso"
+		}
+		bar {
+			style "solid"
+		}
+	}
+}
+---
+
+(source_file
+  (block
+    (block_kind)
+    (word)
+    (body
+      (block_statement
+        (word)
+        (body
+          (property_statement
+            (word)
+            (word))
+          (block_statement
+            (word)
+            (body
+              (property_statement
+                (word)
+                (string))))
+          (block_statement
+            (word)
+            (body
+              (property_statement
+                (word)
+                (string)))))))))

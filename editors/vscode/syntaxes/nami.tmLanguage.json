@@ -28,7 +28,7 @@
     },
     "as": { "name": "keyword.control.import.nami", "match": "(?<=\\s)as(?=\\s)" },
     "kind": {
-      "match": "^(system|user|package|setup|project|service|component|design|plugin|theme|agents|part)\\b(?:\\s+([^\\s{]+))?",
+      "match": "^(system|user|package|setup|project|service|component|style|design|plugin|theme|agents|part)\\b(?:\\s+([^\\s{]+))?",
       "captures": { "1": { "name": "storage.type.nami" }, "2": { "name": "entity.name.type.nami" } }
     },
     "test": { "match": "^\\s*(test)(?=\\s+[\"`])", "captures": { "1": { "name": "storage.type.nami" } } },
